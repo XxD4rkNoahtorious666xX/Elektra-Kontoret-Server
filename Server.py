@@ -66,13 +66,11 @@ serverPort = con.serverPort
 
 #komunikasjon med QLC+
 QLC_IP = con.QLC_IP
-QLC_port = con.QLC_port
+QLC_port = con.QLC_OSC_input_port
 QLC_web_port = int(getattr(con, "QLC_web_port", 9999))
 
 #broadcast port
 broadcastPort = con.broadcast_port
-
-custom_qlc_input_default = con.custom_qlc_avsluttning_default
 
 
 
@@ -181,6 +179,36 @@ def main(window):
     def open_qlc_documentation():
         path = os.path.join(RESOURCE_DIR, "QLC_Dokumentasjon.pdf")
         os.startfile(path)
+
+    def reset_config():
+        if not messagebox.askyesno(
+            "Gjenopprett konfigurasjon",
+            "Vil du gjenopprette standardinnstillingene?\n\n"
+            "Serveren må startes på nytt etterpå.",
+            parent=window
+        ):
+            return
+
+        default_path = Path(RESOURCE_DIR) / "config_default.py"
+        config_file = Path(CONFIG_DIR) / "config.py"
+        backup_path = Path(CONFIG_DIR) / "config_backup.py"
+
+        if not default_path.is_file():
+            raise FileNotFoundError("Fant ikke standardkonfigurasjonen.")
+
+        if config_file.exists():
+            shutil.copy2(config_file, backup_path)
+
+        shutil.copy2(default_path, config_file)
+
+        logg("Standardkonfigurasjon gjenopprettet.")
+
+        messagebox.showinfo(
+            "Konfigurasjon gjenopprettet",
+            "Standardinnstillingene er gjenopprettet.\n"
+            "Start serveren på nytt.",
+            parent=window
+        )
 
     def oppdater_sanger():
         global sanger_liste
@@ -782,7 +810,14 @@ def main(window):
     
     def manual():
         content=Path(Funksjoner_beskrivelse).read_text(encoding="utf-8"); dialog=ctk.CTkToplevel(window); dialog.title("Client manual"); dialog.geometry("700x500"); t=ctk.CTkTextbox(dialog); t.pack(fill="both",expand=True); t.insert("end",content); t.configure(state="disabled")
-    button(settings,"Client manual",manual); button(settings, "QLC+ dokumentasjon", open_qlc_documentation); button(settings,"Rediger config",open_config); button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp))
+    button(settings,"Client manual",manual)
+    button(settings, "QLC+ dokumentasjon", open_qlc_documentation)
+    button(settings,"Rediger config",open_config)
+    button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp)) 
+    reset_btn = button(settings, "Gjenopprett standardkonfigurasjon", reset_config)
+    reset_btn.configure(fg_color="#B83232", hover_color="#922828")
+
+
     
     logs=page("Logg"); logview=ctk.CTkTextbox(logs,height=440); logview.pack(fill="both",expand=True,padx=12,pady=8); logview.configure(state="disabled")
     ctk.CTkLabel(central,text="Siste hendelser").pack(anchor="w",padx=12); recent=ctk.CTkTextbox(central,height=100); recent.pack(fill="x",padx=12,pady=8); recent.configure(state="disabled")
