@@ -757,7 +757,7 @@ def main(window):
     qlog_frame = ctk.CTkFrame(qlc, fg_color="#20334B", corner_radius=12)
     qlog_frame.pack(fill="both", expand=True, padx=16, pady=12)
     ctk.CTkLabel(qlog_frame,text="QLC+ hendelseslogg",font=("Segoe UI",18,"bold")).pack(anchor="w",padx=12,pady=12)
-    qlc_log = ctk.CTkTextbox(qlog_frame,height=260,fg_color="#182536")
+    qlc_log = ctk.CTkTextbox(qlog_frame,height=220,fg_color="#182536")
     qlc_log.pack(fill="both",expand=True,padx=12,pady=(0,12))
     qlc_log.configure(state="disabled")
     qlc_history = []
@@ -773,13 +773,13 @@ def main(window):
         window.after(200,update_qlc_status)
     window.after(200,update_qlc_status)
     settings=page("Innstillinger"); sf=form(settings)
-    for label,value in [("Server IP",hent_ip_adresse()),("Server port",serverPort),("Broadcast port",broadcastPort),("Lydklipp",path_til_lydklipp)]:
+    for label,value in [("Server IP",hent_ip_adresse()),("Server port",serverPort),("Broadcast port",broadcastPort),("Lydklipp-mappe",path_til_lydklipp)]:
         field(sf,label,ctk.CTkLabel(sf,text=str(value),wraplength=380,justify="left"))
     def change(key,value):
         globals()[key]=value; logg(f"{key} er nå: {value}")
     for label,key in [("Godta sang fra knapp","godta_knapp"),("Godta sang fra kort","godta_kort"),("Godta MP3-fil","godta_MP3")]:
         cb=ctk.CTkCheckBox(settings,text=label); cb.select() if globals()[key] else cb.deselect(); cb.configure(command=lambda c=cb,k=key: change(k,bool(c.get()))); cb.pack(anchor="w",padx=20,pady=8)
-    field(sf,"QLC+ avslutning",ctk.CTkLabel(sf,text="Gjenopprett tidligere tilstand"))
+    
     def manual():
         content=Path(Funksjoner_beskrivelse).read_text(encoding="utf-8"); dialog=ctk.CTkToplevel(window); dialog.title("Client manual"); dialog.geometry("700x500"); t=ctk.CTkTextbox(dialog); t.pack(fill="both",expand=True); t.insert("end",content); t.configure(state="disabled")
     button(settings,"Client manual",manual); button(settings, "QLC+ dokumentasjon", open_qlc_documentation); button(settings,"Rediger config",open_config); button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp))
