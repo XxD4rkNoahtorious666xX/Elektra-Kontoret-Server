@@ -53,7 +53,7 @@ def open_folder():
     os.startfile(str(config_path.parent))
 
 # Filnavn til appikon
-Icon = "ElektraLogo-01.ico"
+Icon = "ELC_server.ico"
 
 #lag database
 db.Make_a_table(database_path)

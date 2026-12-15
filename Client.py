@@ -27,7 +27,7 @@ serverName = "192.168.68.100"
 serverPort = 12000
 
 #filnavn til appikon
-Icon = "ElektraLogo-01.ico"
+Icon = "ELC_client.ico"
 
 
 

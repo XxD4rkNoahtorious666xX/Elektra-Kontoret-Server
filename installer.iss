@@ -14,8 +14,8 @@ DefaultGroupName={#MyAppName}
 OutputDir=installer
 OutputBaseFilename=Elektra_Kontoret_System_Setup
 
-SetupIconFile=ElektraLogo-01.ico
-UninstallDisplayIcon={app}\ElektraLogo-01.ico
+SetupIconFile=ELC_server.ico
+UninstallDisplayIcon={app}\ELC_server.ico
 
 VersionInfoVersion=1.0.0.0
 VersionInfoCompany={#MyAppPublisher}
@@ -44,18 +44,28 @@ Name: "client"; Description: "Kontoret Client"; Types: full client
 Name: "desktopicon"; Description: "Opprett snarveier på skrivebordet"
 
 [Files]
+; Programmer
 Source: "dist\Kontoret Server.exe"; DestDir: "{app}\Server"; Flags: ignoreversion; Components: server
 Source: "dist\Kontoret Client.exe"; DestDir: "{app}\Client"; Flags: ignoreversion; Components: client
-Source: "ElektraLogo-01.ico"; DestDir: "{app}"; Flags: ignoreversion
+
+; Ikoner
+Source: "ELC_server.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "ELC_Client.ico"; DestDir: "{app}"; Flags: ignoreversion; Components: client
+
+; Konfigurasjon
 Source: "config.py"; DestDir: "{app}\Server"; Flags: onlyifdoesntexist uninsneveruninstall; Components: server
-Source: "sanger_kontoret\*"; DestDir: "{localappdata}\Elektra\Kontoret System\Server\sanger_kontoret"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall; Components: server
+
+; Sanger
+Source: "sanger_kontoret\*"; DestDir: "{localappdata}\Elektra\Kontoret System\Server\sanger_kontoret"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall skipifsourcedoesntexist; Components: server
 
 [Icons]
-Name: "{group}\Kontoret Server"; Filename: "{app}\Server\Kontoret Server.exe"; WorkingDir: "{app}\Server"; Components: server
-Name: "{group}\Kontoret Client"; Filename: "{app}\Client\Kontoret Client.exe"; WorkingDir: "{app}\Client"; Components: client
+; Startmeny
+Name: "{group}\Kontoret Server"; Filename: "{app}\Server\Kontoret Server.exe"; WorkingDir: "{app}\Server"; IconFilename: "{app}\ELC_server.ico"; Components: server
+Name: "{group}\Kontoret Client"; Filename: "{app}\Client\Kontoret Client.exe"; WorkingDir: "{app}\Client"; IconFilename: "{app}\ELC_Client.ico"; Components: client
 
-Name: "{autodesktop}\Kontoret Server"; Filename: "{app}\Server\Kontoret Server.exe"; WorkingDir: "{app}\Server"; Components: server; Tasks: desktopicon
-Name: "{autodesktop}\Kontoret Client"; Filename: "{app}\Client\Kontoret Client.exe"; WorkingDir: "{app}\Client"; Components: client; Tasks: desktopicon
+; Skrivebord
+Name: "{autodesktop}\Kontoret Server"; Filename: "{app}\Server\Kontoret Server.exe"; WorkingDir: "{app}\Server"; IconFilename: "{app}\ELC_server.ico"; Components: server; Tasks: desktopicon
+Name: "{autodesktop}\Kontoret Client"; Filename: "{app}\Client\Kontoret Client.exe"; WorkingDir: "{app}\Client"; IconFilename: "{app}\ELC_Client.ico"; Components: client; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Server\Kontoret Server.exe"; Description: "Start Kontoret Server"; Flags: nowait postinstall skipifsilent unchecked; Components: server

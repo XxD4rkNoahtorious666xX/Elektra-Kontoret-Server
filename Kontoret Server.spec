@@ -5,7 +5,7 @@ a = Analysis(
     ['Server.py'],
     pathex=[],
     binaries=[],
-    datas=[('ElektraLogo-01.ico', '.'), ('Funksjoner_manual.txt', '.'), ('QLC_Dokumentasjon.pdf', '.'), ('config_default.py', '.')],
+    datas=[('ELC_server.ico', '.'), ('Funksjoner_manual.txt', '.'), ('QLC_Dokumentasjon.pdf', '.'), ('config_default.py', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -36,5 +36,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version='version.txt',
-    icon=['ElektraLogo-01.ico'],
+    icon=['ELC_server.ico'],
 )

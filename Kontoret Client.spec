@@ -5,7 +5,7 @@ a = Analysis(
     ['Client.py'],
     pathex=[],
     binaries=[],
-    datas=[('ElektraLogo-01.ico', '.'), ('Funksjoner_manual.txt', '.')],
+    datas=[('ELC_client.ico', '.'), ('Funksjoner_manual.txt', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -36,5 +36,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version='version_client.txt',
-    icon=['ElektraLogo-01.ico'],
+    icon=['ELC_client.ico'],
 )
