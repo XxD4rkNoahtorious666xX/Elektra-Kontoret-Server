@@ -1,5 +1,13 @@
-# Serverporten
+# Serverport
 serverPort = 12000
+
+# Standard lysstyring
+LIGHT_SYSTEM = "ELC+"
+
+# Kommunikasjon med ELC+
+ELC_IP = "127.0.0.1"
+ELC_PORT = 8765
+ELC_API_KEY = ""
 
 # Kommunikasjon med QLC+
 QLC_IP = "127.0.0.1"

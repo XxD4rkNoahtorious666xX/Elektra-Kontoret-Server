@@ -21,7 +21,7 @@ import les_fra_esp as esp
 import database as db
 import sys
 import importlib.util
-from QLC_Manager import QLCManager
+from ELC_Manager import ELCManager
 
 #henter config
 if getattr(sys, "frozen", False):
@@ -65,9 +65,23 @@ pygame.mixer.init()
 serverPort = con.serverPort
 
 #komunikasjon med QLC+
-QLC_IP = con.QLC_IP
-QLC_port = con.QLC_OSC_input_port
+QLC_IP = getattr(con, "QLC_IP", "127.0.0.1")
+QLC_port = int(getattr(con, "QLC_OSC_input_port", 7700))
 QLC_web_port = int(getattr(con, "QLC_web_port", 9999))
+
+# Valg av lysmotor (kan overstyres i oppstartsvinduet).
+LIGHT_SYSTEM = str(getattr(con, "LIGHT_SYSTEM", "QLC+")).strip().upper()
+if LIGHT_SYSTEM in ("QLC", "ELC"): LIGHT_SYSTEM += "+"
+if LIGHT_SYSTEM not in ("QLC+", "ELC+"): LIGHT_SYSTEM = "QLC+"
+ELC_IP = str(getattr(con, "ELC_IP", "127.0.0.1"))
+ELC_PORT = int(getattr(con, "ELC_PORT", 8765))
+ELC_API_KEY = str(getattr(con, "ELC_API_KEY", ""))
+# Frivillig mapping: gamle QLC+-scenenavn / kanalnavn -> ELC+-API-navn.
+ELC_NAME_MAP = {str(k): str(v) for k,v in getattr(con, "ELC_NAME_MAP", {}).items()}
+
+def elc_name(name):
+    name = str(name or "").strip()
+    return ELC_NAME_MAP.get(name, name)
 
 #broadcast port
 broadcastPort = con.broadcast_port
@@ -296,13 +310,24 @@ def main(window):
             logg(f"Sangfilen '{sangnavn}.mp3' finnes ikke i path: {full_path}", ULG)
             return False
         
-    manager = QLCManager(QLC_IP, QLC_port, QLC_web_port, lambda msg: logg(msg))
+    if LIGHT_SYSTEM == "QLC+":
+        from QLC_Manager import QLCManager
+        manager = QLCManager(QLC_IP, QLC_port, QLC_web_port, lambda msg: logg(msg))
+    else:
+        manager = ELCManager(ELC_IP, ELC_PORT, ELC_API_KEY, lambda msg: logg(msg))
 
-    def send_osc_til_qlc(navn, value):
-        future = manager.submit('osc', navn, value)
+    def send_light_input(navn, value):
+        if closing.is_set(): return False
+        action = "osc" if LIGHT_SYSTEM == "QLC+" else "input"
+        future = manager.submit(action, elc_name(navn) if LIGHT_SYSTEM == "ELC+" else navn, value)
         def report(f):
-            if f.exception(): logg(f'QLC+ OSC feil: {f.exception()}')
+            if not f.cancelled() and f.exception():
+                logg(f"{LIGHT_SYSTEM}: Lyskommando feilet: {f.exception()}")
         future.add_done_callback(report)
+        return not (future.done() and (future.cancelled() or future.exception() is not None))
+
+    # Behold eldre funksjonsnavn/klientprotokoll; send kun til valgt motor.
+    send_osc_til_qlc = send_light_input
 
     def play_clip(data):
         nonlocal song_duration
@@ -316,22 +341,25 @@ def main(window):
         volume = None
         was_spotify_running = False
         takeover = False
-        saved_qlc = False
+        saved_light = False
         scene = str(data[4] or "").strip()
         try:
             if closing.is_set():
                 return
             gjeldende_sang = data[0]
             Musikk_Spilles = True
-            if scene and manager.ws is not None:
+            if scene and (LIGHT_SYSTEM == "ELC+" or manager.ws is not None):
                 try:
-                    saved_qlc = True
-                    deadline = time.monotonic() + 3.0
-                    manager.submit('begin', scene, deadline).result(timeout=3.0)
+                    # Sett flagget før submit: ved tidsavbrudd kan kommandoen
+                    # allerede være under utførelse. Restore køes etterpå.
+                    saved_light = True
+                    timeout = 4.5 if LIGHT_SYSTEM == "ELC+" else 3.0
+                    deadline = time.monotonic() + timeout
+                    manager.submit('begin', elc_name(scene) if LIGHT_SYSTEM == 'ELC+' else scene, deadline).result(timeout=timeout)
                 except Exception as e:
-                    logg(f"QLC+: Scene kunne ikke klargjøres ({e or 'tidsavbrudd'}). Spiller sang uten å vente på QLC+.", ULG)
+                    logg(f"{LIGHT_SYSTEM}: Lys kunne ikke klargjøres ({e or 'tidsavbrudd'}). Spiller sang videre.", ULG)
             elif scene:
-                logg("QLC+: Frakoblet. Spiller sang uten lysstyring.", ULG)
+                logg(f"{LIGHT_SYSTEM}: Frakoblet. Spiller sang uten lysstyring.", ULG)
             if stopp_musikk or closing.is_set():
                 return
             broadcast_message("Takeover", 1)
@@ -374,10 +402,14 @@ def main(window):
                         broadcast_message(data[5], 0)
                 finally:
                     try:
-                        if saved_qlc:
-                            manager.submit('restore')
+                        if saved_light:
+                            future = manager.submit('restore')
+                            # QLC+ beholdes som før. ELC+ venter kort på
+                            # bekreftet frigivelse før neste sang kan starte.
+                            if LIGHT_SYSTEM == "ELC+":
+                                future.result(timeout=5)
                     except Exception as e:
-                        logg(f"QLC+: Gjenoppretting mislyktes: {e}", ULG)
+                        logg(f"{LIGHT_SYSTEM}: Gjenoppretting mislyktes: {e}", ULG)
                     finally:
                         Musikk_Spilles = False
                         gjeldende_sang = None
@@ -498,9 +530,11 @@ def main(window):
             return sanger_liste
         
         #funksjon 8
-        elif(funksjon_navn == "qlc_input"):
-            send_osc_til_qlc(parametre[0], parametre[1])
-            return True
+        elif funksjon_navn in ("qlc_input", "light_input"):
+            return send_light_input(parametre[0], parametre[1])
+        elif funksjon_navn == "elc_input":
+            if LIGHT_SYSTEM != "ELC+": return False
+            return send_light_input(parametre[0], parametre[1])
             
     def Server():
         while True:
@@ -653,6 +687,7 @@ def main(window):
         return label
     server_status = status_card(0, "Server", "● Aktiv", "#80d6a0")
     network_status = status_card(1, "Internett", "● Sjekker …", "#aabbd0")
+    light_status = status_card(2, "Lysstyring", LIGHT_SYSTEM + " · Kobler til …", "#aabbd0")
     player = ctk.CTkFrame(home, fg_color="#20334B", corner_radius=16)
     player.pack(fill="x", padx=16, pady=16)
     ctk.CTkLabel(player, text="LYDAVSPILLING", text_color="#9aafc7", font=("Segoe UI", 13, "bold")).pack(pady=(18, 4))
@@ -725,14 +760,17 @@ def main(window):
         spotify_status.configure(text="Spotify – pauset" if paused else "Spotify – dempet" if muted else "Spotify – ingen aktiv pause",text_color="#f5c451" if paused or muted else "#aabbd0")
         window.after(50, animate_player)
 
+    def scene_input(parent):
+        return combo(parent, [""], "") if LIGHT_SYSTEM == "ELC+" else entry(parent)
+    scene_label = "Lysknapp (API-navn)" if LIGHT_SYSTEM == "ELC+" else "Scene"
     audio = page("Lydkontroller"); af = form(audio)
     song = field(af,"Sang",combo(af,sanger_liste)); vol = field(af,"Volum",combo(af,[i/10 for i in range(1,11)],"1.0"))
-    spotify = field(af,"Spotify",combo(af,["Stopp","Ikke Stopp"],"Stopp")); scene = field(af,"Scene",entry(af)); broadcast = field(af,"Broadcast",entry(af))
+    spotify = field(af,"Spotify",combo(af,["Stopp","Ikke Stopp"],"Stopp")); scene = field(af,scene_label,scene_input(af)); broadcast = field(af,"Broadcast",entry(af))
     button(audio,"Start sang",lambda: queue_song([song.get().strip(),True,float(vol.get()),spotify.get()=="Stopp",scene.get(),broadcast.get()]))
     button(audio,"Stopp sang",lambda: queue_song([None,False,1.0]))
     button(audio,"Scan og spill sang",lambda: scan(lambda value: logg(str(spill_sang_fra_kort([database_path,value])))))
     cards = page("Behandle database"); cf = form(cards)
-    cid=field(cf,"ID",entry(cf)); name=field(cf,"Navn",entry(cf)); csong=field(cf,"Sang",combo(cf,sanger_liste)); action=field(cf,"Funksjon",combo(cf,["Start","Stopp"],"Start")); cv=field(cf,"Volum",combo(cf,[i/10 for i in range(1,11)],"1.0")); sp=field(cf,"Spotify",combo(cf,["Stopp","Ikke Stopp"],"Stopp")); sc=field(cf,"Scene",entry(cf)); bc=field(cf,"Broadcast",entry(cf))
+    cid=field(cf,"ID",entry(cf)); name=field(cf,"Navn",entry(cf)); csong=field(cf,"Sang",combo(cf,sanger_liste)); action=field(cf,"Funksjon",combo(cf,["Start","Stopp"],"Start")); cv=field(cf,"Volum",combo(cf,[i/10 for i in range(1,11)],"1.0")); sp=field(cf,"Spotify",combo(cf,["Stopp","Ikke Stopp"],"Stopp")); sc=field(cf,scene_label,scene_input(cf)); bc=field(cf,"Broadcast",entry(cf))
     def save():
         if not all(x.get().strip() for x in (cid,name,csong,sc,bc)):
             raise ValueError("Fyll ut alle kortfeltene.")
@@ -749,7 +787,7 @@ def main(window):
         cid.delete(0,"end"); cid.insert(0,str(value))
     button(cards,"Scan kort",lambda: scan(set_id)); button(cards,"Legg til kort",save)
     button(cards,"Slett kort",lambda: logg(str(db.delete_card(database_path,cid.get().strip(),name.get().strip())))); button(cards,"Se database",show_db)
-    qlc = page("QLC+")
+    qlc = page("Lysstyring – " + LIGHT_SYSTEM)
     qlc_cards = ctk.CTkFrame(qlc, fg_color="transparent")
     qlc_cards.pack(fill="x", padx=16, pady=8)
     def qlc_card(index, heading, initial, detail):
@@ -761,43 +799,81 @@ def main(window):
         value.pack(padx=8, pady=4)
         ctk.CTkLabel(frame, text=detail, text_color="#aabbd0", wraplength=180).pack(padx=8,pady=(0,12))
         return value
-    qlc_connection = qlc_card(0, "Tilkobling", "Kobler til …", f"{manager.host}:{manager.web_port}")
-    qlc_latency = qlc_card(1, "Responstid", "—", "Statusrunde via WebSocket")
-    button(qlc, "Åpne QLC+ prosjekt (Kiosk + Web)", open_qlc)
-    qlc_phase = qlc_card(2, "QLC Manager", "Starter", "Dedikert tråd")
-    qf = form(qlc)
-    ctk.CTkLabel(qf, text="Manuell OSC-kontroll", font=("Segoe UI",18,"bold")).grid(row=0,column=0,columnspan=2,sticky="w",padx=12,pady=12)
-    field(qf,"IP-adresse",ctk.CTkLabel(qf,text=manager.host,anchor="w"))
-    field(qf,"OSC-port (UDP)",ctk.CTkLabel(qf,text=str(manager.osc_port),anchor="w"))
-    channel = field(qf,"Kanalnavn",entry(qf))
-    val = field(qf,"Verdi (0–255)",entry(qf,"255"))
-    def send():
-        v = int(val.get())
-        if not 0 <= v <= 255: raise ValueError("Verdien må være mellom 0 og 255")
-        name = channel.get().strip()
-        if not name: raise ValueError("Oppgi kanalnavn")
-        send_osc_til_qlc(name,v)
-    ctk.CTkButton(qf,text="Send OSC-signal",command=lambda: safe(send)).grid(row=qf.grid_size()[1],column=0,columnspan=2,sticky="ew",padx=12,pady=12)
+    elc_button_signature = None
+    if LIGHT_SYSTEM == "QLC+":
+        qlc_connection = qlc_card(0, "Tilkobling", "Kobler til …", f"{manager.host}:{manager.web_port}")
+        qlc_latency = qlc_card(1, "Responstid", "—", "Statusrunde via WebSocket")
+        button(qlc, "Åpne QLC+ prosjekt (Kiosk + Web)", open_qlc)
+        qlc_phase = qlc_card(2, "QLC Manager", "Starter", "Dedikert tråd")
+        qf = form(qlc)
+        ctk.CTkLabel(qf, text="Manuell OSC-kontroll", font=("Segoe UI",18,"bold")).grid(row=0,column=0,columnspan=2,sticky="w",padx=12,pady=12)
+        field(qf,"IP-adresse",ctk.CTkLabel(qf,text=manager.host,anchor="w"))
+        field(qf,"OSC-port (UDP)",ctk.CTkLabel(qf,text=str(manager.osc_port),anchor="w"))
+        channel = field(qf,"Kanalnavn",entry(qf))
+        val = field(qf,"Verdi (0–255)",entry(qf,"255"))
+        def send():
+            v = int(val.get())
+            if not 0 <= v <= 255: raise ValueError("Verdien må være mellom 0 og 255")
+            name = channel.get().strip()
+            if not name: raise ValueError("Oppgi kanalnavn")
+            send_osc_til_qlc(name,v)
+        ctk.CTkButton(qf,text="Send OSC-signal",command=lambda: safe(send)).grid(row=qf.grid_size()[1],column=0,columnspan=2,sticky="ew",padx=12,pady=12)
+    else:
+        qlc_connection = qlc_card(0, "Tilkobling", "Kobler til …", f"{manager.host}:{manager.port}")
+        qlc_latency = qlc_card(1, "Responstid", "—", "TCP / JSON API")
+        qlc_phase = qlc_card(2, "ELC Manager", "Starter", "Dedikert tråd")
+        qf = form(qlc)
+        ctk.CTkLabel(qf, text="API-godkjente lysknapper", font=("Segoe UI",18,"bold")).grid(row=0,column=0,columnspan=2,sticky="w",padx=12,pady=12)
+        selected_button = field(qf,"API-navn",combo(qf,[""],""))
+        button_detail = field(qf,"Knappetype",ctk.CTkLabel(qf,text="—",anchor="w",wraplength=350))
+        def send_elc_input(value):
+            name=selected_button.get().strip()
+            if not name: raise ValueError("Velg en API-godkjent knapp")
+            send_light_input(name,value)
+        controls=ctk.CTkFrame(qf,fg_color="transparent")
+        controls.grid(row=qf.grid_size()[1],column=0,columnspan=2,sticky="ew",padx=12,pady=8)
+        ctk.CTkButton(controls,text="Aktiver / forny",command=lambda:safe(lambda:send_elc_input(255)),height=40).pack(side="left",fill="x",expand=True,padx=3)
+        ctk.CTkButton(controls,text="Stopp / frigi",command=lambda:safe(lambda:send_elc_input(0)),height=40,fg_color="#a83232").pack(side="left",fill="x",expand=True,padx=3)
+        ctk.CTkLabel(qf,text="Trigger: aktiver. Sekvens: start/stopp. Flash: frigi, eller forny innen 10 s.",wraplength=540,text_color="#aabbd0").grid(row=qf.grid_size()[1],column=0,columnspan=2,sticky="w",padx=12,pady=(0,10))
+
     qlog_frame = ctk.CTkFrame(qlc, fg_color="#20334B", corner_radius=12)
     qlog_frame.pack(fill="both", expand=True, padx=16, pady=12)
-    ctk.CTkLabel(qlog_frame,text="QLC+ hendelseslogg",font=("Segoe UI",18,"bold")).pack(anchor="w",padx=12,pady=12)
+    ctk.CTkLabel(qlog_frame,text=LIGHT_SYSTEM+" hendelseslogg",font=("Segoe UI",18,"bold")).pack(anchor="w",padx=12,pady=12)
     qlc_log = ctk.CTkTextbox(qlog_frame,height=220,fg_color="#182536")
     qlc_log.pack(fill="both",expand=True,padx=12,pady=(0,12))
     qlc_log.configure(state="disabled")
     qlc_history = []
     def update_qlc_status():
+        nonlocal elc_button_signature
         if closing.is_set(): return
-        latency = manager.latency_ms
-        connected = manager.ws is not None
+        if LIGHT_SYSTEM == "QLC+":
+            latency = manager.latency_ms
+            connected = manager.ws is not None
+            phase = manager.phase if manager.thread.is_alive() else "Stoppet"
+        else:
+            snapshot=manager.snapshot()
+            latency=snapshot["latency_ms"]; connected=snapshot["connected"]
+            phase=snapshot["phase"]
+            buttons=snapshot["buttons"]
+            names=[b["name"] for b in buttons]
+            song_names=[b["name"] for b in buttons if b["type"] in ("sequence","flash")]
+            signature=(tuple(names),tuple(song_names))
+            if signature!=elc_button_signature:
+                elc_button_signature=signature
+                selected_button.configure(values=names or [""])
+                scene.configure(values=song_names or [""])
+                sc.configure(values=song_names or [""])
+            selected=next((b for b in buttons if b["name"]==selected_button.get()),None)
+            detail=(selected.get("label",selected["name"])+" · "+selected["type"]+(" · Takeover" if selected.get("takeover") else "")) if selected else "—"
+            if button_detail.cget("text")!=detail: button_detail.configure(text=detail)
         qlc_connection.configure(text="● Tilkoblet" if connected else "● Frakoblet",text_color="#80d6a0" if connected else "#f08080")
         qlc_latency.configure(text=f"{latency:.1f} ms" if connected and latency is not None else "—")
-        alive = manager.thread.is_alive()
-        phase = manager.phase if alive else "Stoppet"
-        qlc_phase.configure(text=phase,text_color="#80d6a0" if phase in ("Overvåker","Scene aktiv") else "#f08080" if phase in ("Feil","Stoppet") else "#f5c451")
+        qlc_phase.configure(text=phase,text_color="#80d6a0" if connected else "#f08080")
+        light_status.configure(text=LIGHT_SYSTEM+(" · Tilkoblet" if connected else " · Frakoblet"),text_color="#80d6a0" if connected else "#f08080")
         window.after(200,update_qlc_status)
     window.after(200,update_qlc_status)
     settings=page("Innstillinger"); sf=form(settings)
-    for label,value in [("Server IP",hent_ip_adresse()),("Server port",serverPort),("Broadcast port",broadcastPort),("Lydklipp-mappe",path_til_lydklipp)]:
+    for label,value in [("Server IP",hent_ip_adresse()),("Server port",serverPort),("Broadcast port",broadcastPort),("Lydklipp-mappe",path_til_lydklipp),("Lysstyring", LIGHT_SYSTEM+" (endre ved neste oppstart)")]:
         field(sf,label,ctk.CTkLabel(sf,text=str(value),wraplength=380,justify="left"))
     def change(key,value):
         globals()[key]=value; logg(f"{key} er nå: {value}")
@@ -807,7 +883,7 @@ def main(window):
     def manual():
         content=Path(Funksjoner_beskrivelse).read_text(encoding="utf-8"); dialog=ctk.CTkToplevel(window); dialog.title("Client manual"); dialog.geometry("700x500"); t=ctk.CTkTextbox(dialog); t.pack(fill="both",expand=True); t.insert("end",content); t.configure(state="disabled")
     button(settings,"Client manual",manual)
-    button(settings, "QLC+ dokumentasjon", open_qlc_documentation)
+    if LIGHT_SYSTEM == "QLC+": button(settings, "QLC+ dokumentasjon", open_qlc_documentation)
     button(settings,"Rediger config",open_config)
     button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp)) 
     reset_btn = button(settings, "Gjenopprett standardkonfigurasjon", reset_config)
@@ -822,7 +898,7 @@ def main(window):
         password=simpledialog.askstring("Passord","Skriv inn passord:",show="*",parent=window)
         if password=="elektra": show(cards)
         elif password is not None: messagebox.showwarning("Feil passord","Passordet er feil!",parent=window)
-    for label,w in [("Oversikt",home),("Lydkontroller",audio),("Database",cards),("QLC+",qlc),("Innstillinger",settings),("Logg",logs)]:
+    for label,w in [("Oversikt",home),("Lydkontroller",audio),("Database",cards),("Lysstyring",qlc),("Innstillinger",settings),("Logg",logs)]:
         button(nav,label,unlock if w is cards else lambda w=w: show(w))
     
     def drain():
@@ -830,7 +906,7 @@ def main(window):
             try: kind,value=events.get_nowait()
             except queue.Empty: break
             if kind=="log":
-                if "QLC+" in value:
+                if LIGHT_SYSTEM in value:
                     qlc_history.append(value)
                     qlc_log.configure(state="normal")
                     qlc_log.insert("end",value+"\n")
@@ -874,8 +950,8 @@ def main(window):
     for child in window.winfo_children():
         if child is not central: child.destroy()
     central.pack(fill="both",expand=True,padx=16,pady=16); show(home); window.after(100,drain); window.after(50,animate_player)
-    global music_thread, qlc_manager
-    qlc_manager = manager
+    global music_thread, lighting_manager
+    lighting_manager = manager
     manager.start()
     for target,label in [(network_monitor,"Nettverk"),(Server,"Server"),(musikkspiller,"Musikkspiller")]:
         worker = threading.Thread(target=target,name=label,daemon=(target != musikkspiller))
@@ -886,7 +962,7 @@ def main(window):
 closing=threading.Event()
 serverSocket=None
 music_thread=None
-qlc_manager=None
+lighting_manager=None
 if __name__ == "__main__":
     ctk.set_appearance_mode("dark"); ctk.set_default_color_theme("blue")
     window = ctk.CTk()
@@ -905,23 +981,71 @@ if __name__ == "__main__":
             if music_thread is not None and music_thread.is_alive():
                 window.after(100, wait_for_music)
             else:
-                if qlc_manager is not None:
-                    qlc_manager.submit('close')
+                if lighting_manager is not None:
+                    lighting_manager.submit('close')
+                    if LIGHT_SYSTEM == "ELC+":
+                        # Wait without blocking Tk while ELC+ releases its
+                        # own sequences and closes both TCP sessions.
+                        def finish_light_close():
+                            if lighting_manager.thread.is_alive():
+                                window.after(100,finish_light_close)
+                            else: window.destroy()
+                        finish_light_close()
+                        return
                 window.destroy()
         wait_for_music()
     window.protocol("WM_DELETE_WINDOW",close)
     startup=ctk.CTkFrame(window,fg_color="#20334B"); startup.pack(padx=40,pady=60,fill="x")
     ctk.CTkLabel(startup,text="Kontoret Server",font=("Segoe UI",30,"bold")).pack(pady=20)
-    fields=[]
-    for label,value in [("Server port",serverPort),("QLC+ Server IP",QLC_IP),("QLC+ OSC-port",QLC_port),("QLC+ Web-port",QLC_web_port),("Broadcast port",broadcastPort)]:
-        row=ctk.CTkFrame(startup,fg_color="transparent"); row.pack(fill="x",padx=30,pady=8); ctk.CTkLabel(row,text=label,width=180,anchor="w").pack(side="left"); e=ctk.CTkEntry(row); e.insert(0,str(value)); e.pack(side="left",fill="x",expand=True); fields.append(e)
+    def startup_field(parent,label,value,secret=False):
+        row=ctk.CTkFrame(parent,fg_color="transparent")
+        row.pack(fill="x",padx=30,pady=6)
+        ctk.CTkLabel(row,text=label,width=190,anchor="w").pack(side="left")
+        e=ctk.CTkEntry(row,show="*" if secret else "")
+        e.insert(0,str(value)); e.pack(side="left",fill="x",expand=True)
+        return e
+
+    server_port_entry=startup_field(startup,"Server port",serverPort)
+    broadcast_entry=startup_field(startup,"Broadcast port",broadcastPort)
+    backend_row=ctk.CTkFrame(startup,fg_color="transparent")
+    backend_row.pack(fill="x",padx=30,pady=10)
+    ctk.CTkLabel(backend_row,text="Lysstyring",width=190,anchor="w").pack(side="left")
+    backend_select=ctk.CTkSegmentedButton(backend_row,values=["QLC+","ELC+"])
+    backend_select.pack(side="left",fill="x",expand=True)
+    qlc_fields=ctk.CTkFrame(startup,fg_color="transparent")
+    elc_fields=ctk.CTkFrame(startup,fg_color="transparent")
+    qlc_ip_entry=startup_field(qlc_fields,"QLC+ Server IP",QLC_IP)
+    qlc_osc_entry=startup_field(qlc_fields,"QLC+ OSC-port",QLC_port)
+    qlc_web_entry=startup_field(qlc_fields,"QLC+ Web-port",QLC_web_port)
+    elc_ip_entry=startup_field(elc_fields,"ELC+ Server IP",ELC_IP)
+    elc_port_entry=startup_field(elc_fields,"ELC+ TCP-port",ELC_PORT)
+    elc_key_entry=startup_field(elc_fields,"ELC+ API-nøkkel",ELC_API_KEY,secret=True)
+    ctk.CTkLabel(elc_fields,text="Bruk TCP-API-nøkkelen fra ELC+ – ikke webkoden.",text_color="#aabbd0",wraplength=500).pack(padx=30,pady=8)
+    def select_backend(value):
+        qlc_fields.pack_forget(); elc_fields.pack_forget()
+        (qlc_fields if value=="QLC+" else elc_fields).pack(fill="x",after=backend_row)
+    backend_select.configure(command=select_backend)
+    backend_select.set(LIGHT_SYSTEM)
+    select_backend(LIGHT_SYSTEM)
     def start():
-        global serverPort,QLC_IP,QLC_port,QLC_web_port,broadcastPort
+        global serverPort,QLC_IP,QLC_port,QLC_web_port,broadcastPort,LIGHT_SYSTEM,ELC_IP,ELC_PORT,ELC_API_KEY
         try:
-            serverPort,QLC_IP,QLC_port,QLC_web_port,broadcastPort=int(fields[0].get()),fields[1].get().strip(),int(fields[2].get()),int(fields[3].get()),int(fields[4].get())
-            if not all(1<=p<=65535 for p in (serverPort,QLC_port,QLC_web_port,broadcastPort)): raise ValueError("Ugyldig port")
+            port=int(server_port_entry.get()); broadcast=int(broadcast_entry.get())
+            if not all(1<=p<=65535 for p in (port,broadcast)): raise ValueError("Ugyldig port")
+            selected=backend_select.get()
+            if selected=="QLC+":
+                host=qlc_ip_entry.get().strip(); osc=int(qlc_osc_entry.get()); web=int(qlc_web_entry.get())
+                if not host or not all(1<=p<=65535 for p in (osc,web)): raise ValueError("Ugyldig QLC+-adresse eller port")
+                QLC_IP,QLC_port,QLC_web_port=host,osc,web
+            else:
+                host=elc_ip_entry.get().strip(); tcp=int(elc_port_entry.get()); key=elc_key_entry.get().strip()
+                if not host or not 1024<=tcp<=65535: raise ValueError("Ugyldig ELC+-adresse eller port")
+                if not (24<=len(key)<=128 and key.isascii() and key.isalnum()): raise ValueError("Oppgi gyldig ELC+ TCP-API-nøkkel")
+                ELC_IP,ELC_PORT,ELC_API_KEY=host,tcp,key
+            serverPort,broadcastPort,LIGHT_SYSTEM=port,broadcast,selected
             main(window)
         except Exception as e:
             if serverSocket is not None: serverSocket.close()
             messagebox.showerror("Oppstartsfeil",str(e),parent=window)
-    ctk.CTkButton(startup,text="Start server",command=start,height=40).pack(pady=25); window.mainloop()
+    ctk.CTkButton(startup,text="Start server",command=start,height=40).pack(pady=25)
+    window.mainloop()
