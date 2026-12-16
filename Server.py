@@ -111,11 +111,7 @@ RESOURCE_DIR = getattr(sys, "_MEIPASS", CONFIG_DIR)
 
 import customtkinter as ctk
 from tkinter import messagebox, simpledialog, ttk, Canvas, filedialog
-try:
-    app_id = "elektra.kontoret.server"  # Kan være hva som helst, men bør være unik for appen
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
-except Exception as e:
-    print("Kunne ikke sette AppUserModelID:", e)
+
 
 def main(window):
 
