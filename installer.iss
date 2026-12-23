@@ -27,6 +27,7 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 
+
 [Languages]
 Name: "norwegian"; MessagesFile: "compiler:Languages\Norwegian.isl"
 
