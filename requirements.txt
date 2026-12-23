@@ -8,3 +8,4 @@ pywin32
 python-osc
 tabulate
 pyserial>=3.5
+websocket-client
