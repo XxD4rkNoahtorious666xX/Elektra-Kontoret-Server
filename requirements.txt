@@ -1,0 +1,9 @@
+pyinstaller
+customtkinter
+pygame
+pyautogui
+pycaw
+comtypes
+pywin32
+python-osc
+tabulate
