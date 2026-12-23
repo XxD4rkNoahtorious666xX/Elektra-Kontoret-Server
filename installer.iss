@@ -11,6 +11,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\Elektra\Kontoret System
 DefaultGroupName={#MyAppName}
 
+
 OutputDir=Output
 OutputBaseFilename=Elektra_Kontoret_System_Setup
 
