@@ -11,7 +11,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\Elektra\Kontoret System
 DefaultGroupName={#MyAppName}
 
-OutputDir=installer
+OutputDir=Output
 OutputBaseFilename=Elektra_Kontoret_System_Setup
 
 SetupIconFile=ELC_server.ico
