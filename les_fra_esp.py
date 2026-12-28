@@ -1,28 +1,29 @@
-import serial
-import serial.tools.list_ports
+"""Avgrenset skanning. Ingen hengende COM-port ved manglende kort."""
+import time
+import threading
+
+_LOCK=threading.Lock()
+
 
 def finn_esp_port():
-    """Returnerer COM-porten til ESP hvis funnet, ellers None"""
-    porter = serial.tools.list_ports.comports()
-    for port in porter:
-        if "CP210" in port.description or "CH340" in port.description or "USB Serial" in port.description:
-            return port.device
+    import serial.tools.list_ports
+    for p in serial.tools.list_ports.comports():
+        if any(s in p.description for s in ("CP210","CH340","USB Serial")):
+            return p.device
     return None
 
-def les_fra_esp(port):
-    """Leser kontinuerlig fra ESP på gitt port"""
+
+def les_fra_esp(port=None,timeout=5):
+    import serial
+    port=port or finn_esp_port()
+    if not port: raise RuntimeError("Fant ingen ESP-kortleser. Velg COM-port i Innstillinger.")
+    if not _LOCK.acquire(blocking=False): raise RuntimeError("En kortskanning pågår")
     try:
-        with serial.Serial(port, 115200) as ser:
-            #print(f"[ESP CONNECTED] Leser fra {port}")
-            
-            data = ser.readline().decode(errors="ignore").strip()
-            if data:
-                #print(f"[ESP] {data}")
-                return data
-            
-    except serial.SerialException:
-        #print(f"[DISCONNECTED] Mistet kontakt med {port}")
-        return
-
-
-#print(les_fra_esp(finn_esp_port()))
+        with serial.Serial(port,115200,timeout=.2) as ser:
+            end=time.monotonic()+timeout
+            while time.monotonic()<end:
+                line=ser.readline().decode(errors="replace").strip()
+                if line: return line
+        raise TimeoutError("Ingen kort-ID mottatt innen tidsfristen")
+    finally:
+        _LOCK.release()

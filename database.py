@@ -1,313 +1,89 @@
+"""SQLite med samme skjema som tidligere EKS. Alle forbindelser lukkes."""
 import sqlite3
 import threading
-import time
-
-# For å legge til kort i databasen, bruk funksjonen: save_card(Database, KortID, KortNavn, Sang, StartToggle)
-# For å slette kort fra databasen, bruk funksjonen: delete_card(Database, KortID, KortNavn)
-# For å avlese hele databasen, bruk funksjonen: Hent_tabell(Database)
-
-behandle_database_lock = threading.Lock()
-
-import os
+from contextlib import contextmanager
 from pathlib import Path
+from eks_config import DATA_ROOT
 
-DATA_DIR = (
-    Path(os.environ["LOCALAPPDATA"])
-    / "Elektra"
-    / "Kontoret System"
-    / "Server"
-)
+DATA_DIR=DATA_ROOT/"Server"
+_LOCK=threading.RLock()
 
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+@contextmanager
 def connect_database(Database):
-    database_path = DATA_DIR / Path(Database).name
-    return sqlite3.connect(database_path)
+    # Klienter kan ikke velge en vilkårlig filsti.
+    DATA_DIR.mkdir(parents=True,exist_ok=True)
+    conn=sqlite3.connect(DATA_DIR / Path(Database).name,timeout=5)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS kort (
+        id INTEGER PRIMARY KEY, KortID TEXT, KortNavn TEXT, Sang TEXT,
+        Start BOOL, volum REAL, Stopp_spotify BOOL, Scene TEXT, Broadcast TEXT DEFAULT '')""")
+    if "Broadcast" not in {row[1] for row in conn.execute("PRAGMA table_info(kort)")}:
+        conn.execute("ALTER TABLE kort ADD COLUMN Broadcast TEXT DEFAULT ''")
 
 
 def Make_a_table(Database):
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS kort (
-            id INTEGER PRIMARY KEY,
-            KortID TEXT,
-            KortNavn TEXT,
-            Sang TEXT,
-            Start BOOL,
-            volum REAL,
-            Stopp_spotify BOOL,
-            Scene TEXT,
-            Broadcast TEXT DEFAULT ''
-        )
-    ''')
-
-    # Sjekk om Broadcast finnes i eksisterende database
-    cursor.execute("PRAGMA table_info(kort)")
-    kolonner = [rad[1] for rad in cursor.fetchall()]
-
-    # Legg til Broadcast dersom kolonnen mangler
-    if "Broadcast" not in kolonner:
-        cursor.execute(
-            "ALTER TABLE kort ADD COLUMN Broadcast TEXT DEFAULT ''"
-        )
-
-    conn.commit()
-    conn.close()
-
-def ToLower(tekst):
-    return tekst.lower()
-
-def Append_database(Database, KortID, KortNavn, Sang, Start,
-                    volum, stopp_spotify, Scene, Broadcast):
-
-    Make_a_table(Database)
-
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    cursor.execute('''
-        INSERT INTO kort (
-            KortID,
-            KortNavn,
-            Sang,
-            Start,
-            volum,
-            stopp_spotify,
-            Scene,
-            Broadcast
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (
-        KortID, KortNavn, Sang, Start,
-        volum, stopp_spotify, Scene, Broadcast
-    ))
-
-    conn.commit()
-    conn.close()
-
-
-def Skriv_ut_tabell(Database):
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    # Hent alle rader fra tabellen
-    cursor.execute('SELECT * FROM kort')
-    rader = cursor.fetchall()
-
-    # Skriv ut med kolonnenavn og pene rader
-    print("ID | KortID   | KortNavn | Sang      | Start")
-    print("---|----------|----------|-----------|------")
-    for rad in rader:
-        print(f"{rad[0]:<3}| {rad[1]:<9}| {rad[2]:<9}| {rad[3]:<10}| {rad[4]}")
-
-    conn.close()
-
-
-def hent_sang_fra_kortid(Database, kortID):
-    Make_a_table(Database)
-
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    cursor.execute('''
-        SELECT Sang, Start, volum, Stopp_spotify, Scene, Broadcast
-        FROM kort
-        WHERE KortID = ?
-    ''', (kortID,))
-
-    rad = cursor.fetchone()
-
-    conn.close()
-
-    if rad:
-        return rad[0], rad[1], rad[2], rad[3], rad[4], rad[5]
-    else:
-        return None
-
-def Sjekk_KortID_database(Database, KortID):
-    # Lag (eller koble til) en database
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    # Sjekk om personen allerede finnes
-    cursor.execute('SELECT * FROM kort WHERE KortID = ?', (KortID,))
-    resultat = cursor.fetchone()
-
-    if resultat:
-        cursor.close()
-        return True, resultat[0]
-    else:
-        cursor.close()
-        return False, None
-
-def Sjekk_KortNavn_database(Database, KortNavn):
-    # Lag (eller koble til) en database
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    # Sjekk om personen allerede finnes
-    cursor.execute('SELECT * FROM kort WHERE KortNavn = ?', (KortNavn,))
-    resultat = cursor.fetchone()
-
-    if resultat:
-        cursor.close()
-        return True, resultat[0]
-    else:
-        cursor.close()
-        return False, None
-
-
-def update_Database(rad, Database, KortID, KortNavn, Sang,
-                    Start, volum, stopp_spotify, Scene, Broadcast):
-
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    cursor.execute('''
-        UPDATE kort
-        SET KortID = ?,
-            KortNavn = ?,
-            Sang = ?,
-            Start = ?,
-            volum = ?,
-            stopp_spotify = ?,
-            Scene = ?,
-            Broadcast = ?
-        WHERE id = ?
-    ''', (
-        KortID, KortNavn, Sang, Start,
-        volum, stopp_spotify, Scene, Broadcast, rad
-    ))
-
-    conn.commit()
-    conn.close()
-
-def Add_to_Database(Database, KortID, KortNavn, Sang,
-                    Start, volum, stopp_spotify, Scene, Broadcast):
-
-    with behandle_database_lock:
-        Make_a_table(Database)
-
-        if Sjekk_KortID_database(Database, KortID)[0]:
-            update_Database(
-                Sjekk_KortID_database(Database, KortID)[1],
-                Database, KortID, KortNavn, Sang,
-                Start, volum, stopp_spotify, Scene, Broadcast
-            )
-
-        else:
-            Append_database(
-                Database, KortID, KortNavn, Sang,
-                Start, volum, stopp_spotify, Scene, Broadcast
-            )
-
-def save_card(Database, KortID, KortNavn, Sang, Start,
-              volum, stopp_spotify, Scene, Broadcast=""):
-
-    Make_a_table(Database)
-    KortNavn = ToLower(KortNavn)
-
-    if Sjekk_KortID_database(Database, KortID)[0]:
-        Add_to_Database(
-            Database, KortID, KortNavn, Sang,
-            Start, volum, stopp_spotify, Scene, Broadcast
-        )
-
-        return "Kort-ID finnes allerede, verdier oppdatert"
-
-    elif Sjekk_KortNavn_database(Database, KortNavn)[0]:
-        return "Dette navnet er allerede tatt, kort ikke lagret"
-
-    Add_to_Database(
-        Database, KortID, KortNavn, Sang,
-        Start, volum, stopp_spotify, Scene, Broadcast
-    )
-
-    if Sjekk_KortID_database(Database, KortID)[0]:
-        return f"Kortet: [{KortID}, {KortNavn}] ble lagt til i databasen"
-    else:
-        return "Kortet ble ikke lagt til i databasen"
-
-
-def slett_KortID(Database, KortID):
-    with behandle_database_lock:
-        conn = connect_database(Database)
-        cursor = conn.cursor()
-
-        cursor.execute("DELETE FROM kort WHERE KortID = ?", (KortID,))
-
-        conn.commit()
-        conn.close()
-
-def delete_card_by_id(Database, KortID):
-    #print("sletter kort")
-    if (Sjekk_KortID_database(Database, KortID)[0] == False):
-        slett_KortID(Database, KortID)
-        return "Kortet finnes ikke i databasen"
-        
-    slett_KortID(Database, KortID)
-    #print(Sjekk_KortID_database(Database, KortID)[0])
-
-    if (Sjekk_KortID_database(Database, KortID)[0] == False):
-        return "kortet ble slettet fra databasen"
-    else:
-        return "kortet ble ikke slettet fra databasen"
-
-
-def slett_KortNavn(Database, KortNavn):
-    with behandle_database_lock:
-        conn = connect_database(Database)
-        cursor = conn.cursor()
-
-        cursor.execute("DELETE FROM kort WHERE KortNavn = ?", (KortNavn,))
-
-        conn.commit()
-        conn.close()
-
-def delete_card_by_name(Database, KortNavn):
-    #print("sletter kort")
-    if (Sjekk_KortNavn_database(Database, KortNavn)[0] == False):
-        slett_KortNavn(Database, KortNavn)
-        return "Kortet finnes ikke i databasen"
-    
-    slett_KortNavn(Database, KortNavn)
-    #print(Sjekk_KortNavn_database(Database, KortNavn)[0])
-
-    if (Sjekk_KortNavn_database(Database, KortNavn)[0] == False):
-        return "Kortet ble slettet fra databasen"
-    else:
-        return "Kortet ble ikke slettet fra databasen"
-
-
-def delete_card(Database, KortID, KortNavn):
-    KortNavn = ToLower(KortNavn)
-    if Sjekk_KortID_database(Database, KortID)[0]:
-        slett_KortID(Database, KortID)    
-        return f"Slettet kort med ID: {KortID}"
-    if Sjekk_KortNavn_database(Database, KortNavn)[0]:
-        slett_KortNavn(Database, KortNavn)
-        return f"Slettet kort med Navn: {KortNavn}"
-    return f"Forsøkte å slette: [{KortID}, {KortNavn}], men kortet finnes ikke"
-
+    with _LOCK, connect_database(Database) as conn:
+        _schema(conn)
 
 
 def Hent_tabell(Database):
-    conn = connect_database(Database)
-    cursor = conn.cursor()
-
-    Make_a_table(Database)
-
-    cursor.execute('SELECT * FROM kort')
-    rader = cursor.fetchall()
-
-    conn.close()
-    return rader  # Ikke tekst, men en liste av tuples
+    with _LOCK, connect_database(Database) as conn:
+        _schema(conn)
+        return conn.execute("SELECT id,KortID,KortNavn,Sang,Start,volum,Stopp_spotify,Scene,Broadcast FROM kort ORDER BY id").fetchall()
 
 
-#Add_to_Database('min_database.db', '1237', 'Trond', 'Humble', True)
-#slett_KortNavn('min_database.db', 'Noah')
-#delete_card_by_name('min_database.db', 'Noah')
+def hent_sang_fra_kortid(Database,kortID):
+    with _LOCK, connect_database(Database) as conn:
+        _schema(conn)
+        return conn.execute("SELECT Sang,Start,volum,Stopp_spotify,Scene,Broadcast FROM kort WHERE KortID=? ORDER BY id LIMIT 1",(kortID,)).fetchone()
 
-#Skriv_ut_tabell('min_database.db')
+
+def Sjekk_KortID_database(Database,KortID):
+    with _LOCK, connect_database(Database) as conn:
+        _schema(conn)
+        row=conn.execute("SELECT id FROM kort WHERE KortID=? ORDER BY id LIMIT 1",(KortID,)).fetchone()
+        return bool(row),row[0] if row else None
+
+
+def Sjekk_KortNavn_database(Database,KortNavn):
+    with _LOCK, connect_database(Database) as conn:
+        _schema(conn)
+        row=conn.execute("SELECT id FROM kort WHERE KortNavn=? COLLATE NOCASE ORDER BY id LIMIT 1",(KortNavn,)).fetchone()
+        return bool(row),row[0] if row else None
+
+
+def save_card(Database,KortID,KortNavn,Sang,Start,volum,stopp_spotify,Scene,Broadcast=""):
+    name=str(KortNavn).strip().lower()
+    if not str(KortID).strip() or not name: raise ValueError("Kort-ID og navn kreves")
+    with _LOCK, connect_database(Database) as conn:
+        _schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row=conn.execute("SELECT id FROM kort WHERE KortID=? ORDER BY id LIMIT 1",(KortID,)).fetchone()
+        conflict=conn.execute("SELECT id FROM kort WHERE KortNavn=? COLLATE NOCASE AND KortID<>? LIMIT 1",(name,KortID)).fetchone()
+        if conflict: return "Dette navnet er allerede tatt, kort ikke lagret"
+        values=(KortID,name,Sang,int(bool(Start)),float(volum),int(bool(stopp_spotify)),Scene or "",Broadcast or "")
+        if row:
+            conn.execute("UPDATE kort SET KortID=?,KortNavn=?,Sang=?,Start=?,volum=?,Stopp_spotify=?,Scene=?,Broadcast=? WHERE id=?",(*values,row[0]))
+            return "Kort-ID finnes allerede, verdier oppdatert"
+        conn.execute("INSERT INTO kort(KortID,KortNavn,Sang,Start,volum,Stopp_spotify,Scene,Broadcast) VALUES(?,?,?,?,?,?,?,?)",values)
+        return f"Kortet: [{KortID}, {name}] ble lagt til i databasen"
+
+
+def delete_card(Database,KortID,KortNavn):
+    with _LOCK, connect_database(Database) as conn:
+        _schema(conn)
+        if KortID:
+            cur=conn.execute("DELETE FROM kort WHERE KortID=?",(KortID,))
+            if cur.rowcount: return f"Slettet kort med ID: {KortID}"
+        if KortNavn:
+            cur=conn.execute("DELETE FROM kort WHERE KortNavn=? COLLATE NOCASE",(KortNavn,))
+            if cur.rowcount: return f"Slettet kort med Navn: {KortNavn}"
+        return "Kortet finnes ikke i databasen"

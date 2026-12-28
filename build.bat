@@ -1,4 +1,3 @@
-
 @echo off
 setlocal
 cd /d "%~dp0"
@@ -16,36 +15,67 @@ if errorlevel 1 goto error
 python -m pip install pyinstaller
 if errorlevel 1 goto error
 
-echo Bygger Kontoret Server...
+echo Kontrollerer E-Link-biblioteket...
+
+rem ELINK_WHEEL kan settes til en lokal wheel-fil for bygg uten kildekompilering.
+rem I CI brukes den faste revisjonen fra ELink-library.
+if defined ELINK_WHEEL (
+    python -m pip install "%ELINK_WHEEL%"
+    if errorlevel 1 goto error
+) else (
+    if /I "%GITHUB_ACTIONS%"=="true" (
+        python -m pip install "elektra-elink @ git+https://github.com/XxD4rkNoahtorious666xX/ELink-library.git@df182e4"
+        if errorlevel 1 goto error
+    ) else (
+        python -c "from elink import ELink, _native" >nul 2>&1
+        if errorlevel 1 (
+            python -m pip install "elektra-elink @ git+https://github.com/XxD4rkNoahtorious666xX/ELink-library.git@df182e4"
+            if errorlevel 1 goto error
+        )
+    )
+)
+
+python -c "from elink import ELink, _native; print('E-Link native OK:', _native.__file__)"
+if errorlevel 1 (
+    echo FEIL: E-Link kunne ikke lastes. Kontroller Python-miljo og eventuell lokal elink.py.
+    goto error
+)
+
+echo Bygger Elektra Control Server...
 
 python -m PyInstaller ^
     --clean ^
     --noconfirm ^
     --onefile ^
     --windowed ^
-    --name "Kontoret Server" ^
+    --name "Elektra Control Server" ^
     --icon "ELC_server.ico" ^
     --version-file "version.txt" ^
     --add-data "ELC_server.ico;." ^
+    --add-data "palett.json;." ^
     --add-data "Funksjoner_manual.txt;." ^
     --add-data "QLC_Dokumentasjon.pdf;." ^
-    --add-data "config_default.py;." ^
+    --collect-all elink ^
+    --hidden-import elink._native ^
     Server.py
 
 if errorlevel 1 goto error
 
-echo Bygger Kontoret Client...
+echo Bygger Elektra Control Client...
 
 python -m PyInstaller ^
     --clean ^
     --noconfirm ^
     --onefile ^
     --windowed ^
-    --name "Kontoret Client" ^
+    --name "Elektra Control Client" ^
     --icon "ELC_client.ico" ^
     --version-file "version_client.txt" ^
     --add-data "ELC_client.ico;." ^
+    --add-data "palett.json;." ^
     --add-data "Funksjoner_manual.txt;." ^
+    --collect-all elink ^
+    --hidden-import elink._native ^
     Client.py
 
 if errorlevel 1 goto error
@@ -82,7 +112,11 @@ echo.
 echo Byggeprosessen er fullfort!
 
 if /I not "%GITHUB_ACTIONS%"=="true" (
-    if exist "%~dp0installer" explorer "%~dp0installer"
+    if exist "%~dp0Output" (
+        explorer "%~dp0Output"
+    ) else if exist "%~dp0installer" (
+        explorer "%~dp0installer"
+    )
     pause
 )
 

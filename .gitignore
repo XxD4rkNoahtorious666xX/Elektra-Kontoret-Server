@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+Output/
+*.spec
+*.db
+*.db-shm
+*.db-wal
+config.json
+config.backup.json
+config.py
+config_backup.py
+sanger_kontoret/
+*.log
