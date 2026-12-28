@@ -19,6 +19,33 @@ def main():
             assert all(chip.value for chip in win.chips.values())
             if role=="Server":
                 assert not any(b.text()=="Konfigurer E-Link" for b in win.pages["E-Link"][0].findChildren(QPushButton))
+                win.show_page("E-Link")
+                app.processEvents()
+                assert win.link_id.text()==store.data["elink_id"]
+                assert win.link_search_port.text()==str(store.data["elink_udp_port"])
+                assert win.link_info.text()=="E-Link deaktivert"
+                assert win.peer_empty.isVisible() and not win.peers.isVisible()
+                assert win.peer_group.title()=="Tilkoblede enheter (0)"
+                copy_button=next(b for b in win.pages["E-Link"][0].findChildren(QPushButton) if b.text()=="Kopier ID")
+                copy_button.click()
+                assert app.clipboard().text()==win.link_id.text()
+                win.message_timer.stop();win.restore_status()
+                # Simulate live peer list without physical ESP or a second socket.
+                cfg=dict(store.data,elink_id="ECS-Test",elink_udp_port=25123,
+                         elink_enabled=True,elink_token="test-only-token-123")
+                win.refresh_elink_page(dict(elink=True,elink_error="",running=True,peers=["ESP32-Test"]),cfg)
+                app.processEvents()
+                assert win.link_id.text()=="ECS-Test"
+                assert win.link_search_port.text()=="25123"
+                assert win.link_info.text()=="E-Link aktiv"
+                assert win.link_token_hint.isVisible()
+                assert win.peer_group.title()=="Tilkoblede enheter (1)"
+                assert win.peers.isVisible() and not win.peer_empty.isVisible()
+                assert win.peers.item(0,0).text()=="ESP32-Test"
+                win.refresh_elink_page(dict(elink=False,elink_error="Testfeil",running=True,peers=[]),cfg)
+                assert win.link_error.text()=="Testfeil" and win.link_error.isVisible()
+                assert win.peers.rowCount()==0 and win.peer_empty.isVisible()
+                win.refresh()
                 win.open_settings("E-Link")
                 assert win.settings.tabs.tabText(win.settings.tabs.currentIndex())=="E-Link"
                 from test_eks import MockLight,port
@@ -31,8 +58,29 @@ def main():
                     win.core=ServerCore(cfg,song_dir=Path(tmp)/"songs",light_factory=MockLight,audio_enabled=False)
                     win.core.start()
                     win.refresh()
-                    assert "127.0.0.1" in win.chips["ip"].detail
-                    assert str(cfg["serverPort"]) in win.chips["ip"].detail
+                    assert set(win.chips)=={"server","tcp","link","light","audio","mix"}
+                    assert "Server aktiv" in win.chips["server"].value
+                    assert "127.0.0.1" in win.chips["server"].value
+                    assert "127.0.0.1" in win.chips["server"].detail
+                    assert not hasattr(win,"tcp_status")
+                    assert not hasattr(win,"audio_status")
+                    win.show_page("Oversikt")
+                    app.processEvents()
+                    assert win.song_status.isVisible()
+                    assert win.broadcasts.isVisible()
+                    assert win.recent.isVisible()
+                    win.core.update(song="Test",playing=True,audio=True,elapsed=5,duration=20,spotify_paused=True)
+                    win.core.broadcasts.add("Takeover")
+                    win.refresh()
+                    assert win.song_status.text()=="Test"
+                    assert win.progress.value()==250
+                    assert win.spotify.text()=="Pauset"
+                    assert "Takeover" in win.broadcasts.text()
+                    assert win.chips["audio"].value=="Lyd · Spiller"
+                    win.core.update(song=None,playing=False,audio=False,elapsed=0,duration=0,spotify_paused=False)
+                    win.core.broadcasts.clear()
+                    win.refresh()
+                    assert str(cfg["serverPort"]) in win.chips["server"].detail
                     win.open_settings("Generelt")
                     app.processEvents()
                     assert win.settings.upload_open.isVisible()

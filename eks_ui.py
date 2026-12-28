@@ -210,7 +210,7 @@ class Shell(QMainWindow):
         cells.setContentsMargins(5,3,5,3)
         cells.setSpacing(5)
         self.chips={}
-        fields=[("server",2),("ip",3),("tcp",2),("link",2),("light",2),("audio",3),("mix",2)] if role=="Server" else [
+        fields=[("server",4),("tcp",2),("link",3),("light",3),("audio",2),("mix",2)] if role=="Server" else [
             ("connection",2),("target",3),("remote",4)]
         for key,weight in fields:
             chip=StatusChip(strip)
@@ -333,9 +333,9 @@ class SettingsPanel(QWidget):
             self.field(f,"elink_server_id","Serverens ID",line())
         token=line(secret=True);self.field(f,"elink_token","Felles token (valgfritt)",token)
         f.addRow("",button("Vis / skjul token",lambda:token.setEchoMode(QLineEdit.EchoMode.Normal if token.echoMode()==QLineEdit.EchoMode.Password else QLineEdit.EchoMode.Password)))
-        self.field(f,"elink_tcp_port","TCP-port",spin(15000));self.field(f,"elink_udp_port","Discovery UDP-port",spin(25001))
+        self.field(f,"elink_tcp_port","TCP-port",spin(15000));self.field(f,"elink_udp_port","Search-port (UDP)",spin(25001))
         self.field(f,"elink_broadcast_ip","Broadcast-IP",line())
-        link.addWidget(label("Enheter kobler til med serverens ID. Alle tilkoblede enheter kan bruke hele API-et uten token hvis feltet står tomt. Bruk bare et betrodd lokalnett. Token sendes ukryptert.","Muted",True))
+        link.addWidget(label("Enheter kobler til med serverens ID. Search-porten må være lik for alle enheter som skal oppdage hverandre. Alle tilkoblede enheter kan bruke hele API-et uten token hvis feltet står tomt. Bruk bare et betrodd lokalnett. Token sendes ukryptert.","Muted",True))
         link.addStretch()
         self.message=label("","Muted",True);main.addWidget(self.message)
         main.addLayout(row(button("Lagre innstillinger",self.save,"Primary"),button("Gjenopprett standard",self.reset,"Danger"),button("Last lagrede innstillinger",lambda:self.populate(self.store.data))))

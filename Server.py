@@ -6,10 +6,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtNetwork import QNetworkInterface, QAbstractSocket
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QMessageBox, QFileDialog, QProgressBar
+from PySide6.QtWidgets import QApplication, QMessageBox, QFileDialog, QProgressBar, QHeaderView, QSizePolicy
 from eks_config import ConfigStore, DATA_ROOT, RESOURCE_DIR
 from eks_core import ServerCore
 from eks_ui import (Shell,SettingsPanel,ControlPages,card,group,label,button,row,line,spin,
@@ -27,29 +27,41 @@ class ServerWindow(Shell):
         self.song_signature=None;self.last_scenes=None
         home=self.page("Oversikt")
         self.start_btn=button("Start server",self.start,"Primary"); self.stop_btn=button("Stopp server",self.stop,"Danger")
-        self.stop_btn.setEnabled(False);home.addLayout(row(self.start_btn,self.stop_btn,button("Innstillinger",lambda:self.show_page("Innstillinger"))))
+        self.stop_btn.setEnabled(False)
+        # Serverhandlingene hører til overskrift, ikke en egen statusrad.
+        heading=home.takeAt(0).widget()
+        header=row(heading,self.start_btn,self.stop_btn)
+        header.setStretch(0,1)
+        home.addLayout(header)
         self.address_timer=QTimer(self)
         self.address_timer.timeout.connect(self.update_addresses)
         self.address_timer.start(5000)
         self.address_config=None
-        metrics=[]
-        for title in ("TCP-server","E-Link","Lysstyring","Lydmotor"):
-            w,v=card(title,"Av");metrics.append(w)
-            if title=="TCP-server":self.tcp_status=v
-            elif title=="E-Link":self.link_status=v
-            elif title=="Lysstyring":self.light_status=v
-            else:self.audio_status=v
-        for metric in metrics:metric.setMinimumHeight(96)
-        home.addLayout(row(*metrics))
-        p,form=group("Lydavspilling");self.song_status=label("Ingen lydklipp spilles","Metric",True)
+        self.addresses=[]
+        self.server_running=False
+
+        # Teknisk drift vises kun i statuslinjen.
+        playback,form=group("Lydavspilling")
+        self.song_status=label("Ingen lydklipp spilles","Metric",True)
         self.progress=QProgressBar();self.progress.setRange(0,1000);self.progress.setValue(0);self.progress.setTextVisible(False)
         self.timing=label("00:00 / 00:00","Muted")
-        self.spotify=label("Ingen aktiv pause");self.takeover=label("Takeover av")
+        self.spotify=label("Ingen aktiv pause")
         form.addRow(self.song_status);form.addRow(self.progress);form.addRow(self.timing)
-        form.addRow("Spotify",self.spotify);form.addRow("Miksebord",self.takeover);home.addWidget(p)
-        b,f=group("Aktive broadcasts");self.broadcasts=label("Ingen aktive broadcasts",wrap=True);f.addRow(self.broadcasts);home.addWidget(b)
-        home.addWidget(label("Siste hendelser","Section"));self.recent=logbox();self.recent.setMaximumHeight(155);home.addWidget(self.recent)
-        home.addStretch()
+        form.addRow("Spotify",self.spotify)
+
+        broadcasts,form=group("Aktive broadcasts")
+        self.broadcasts=label("Ingen aktive broadcasts",wrap=True)
+        form.addRow(self.broadcasts)
+        activity=row(playback,broadcasts)
+        activity.setStretch(0,3);activity.setStretch(1,2)
+        home.addLayout(activity)
+        home.addWidget(label("Siste hendelser","Section"))
+        self.recent=logbox()
+        self.recent.setPlaceholderText("Ingen hendelser ennå")
+        self.recent.setMinimumHeight(140)
+        self.recent.setMaximumHeight(220)
+        home.addWidget(self.recent)
+        home.addStretch(1)
         self.controls=ControlPages(self,self.request,self.scan,self.refresh_songs)
         light=self.page("Lysstyring","Manuell kontroll av valgt ELC+- eller QLC+-motor.")
         info,form=group("Lysmotor");self.light_info=label("Serveren er stoppet",wrap=True);form.addRow("Status",self.light_info)
@@ -63,10 +75,45 @@ class ServerWindow(Shell):
         light.addWidget(button("QLC+ dokumentasjon",lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(RESOURCE_DIR/"QLC_Dokumentasjon.pdf")))))
         light.addStretch()
         link=self.page("E-Link")
-        g,form=group("Tilkobling");self.link_info=label("Deaktivert",wrap=True);self.link_id=label("—");form.addRow("Status",self.link_info);form.addRow("ID / porter",self.link_id);link.addWidget(g)
-        link.addWidget(label("Tilkoblede enheter","Section"));self.peers=table(["E-Link-ID","Status"]);self.peers.setMinimumHeight(200);link.addWidget(self.peers)
-        link.addWidget(label("Enheter vises automatisk når de kobler til serverens ID.","Muted",True))
-        link.addStretch()
+        heading=link.takeAt(0).widget()
+        self.link_info=label("Deaktivert","Muted")
+        link_header=row(heading,self.link_info);link_header.setStretch(0,1)
+        link.addLayout(link_header)
+
+        id_card,self.link_id=card("Serverens E-Link-ID","—")
+        self.link_id.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.link_id.setAccessibleName("Serverens E-Link-ID")
+        id_card.layout().addWidget(label("Bruk denne ID-en som mål på enheten.","Muted",True))
+        id_card.layout().addWidget(button("Kopier ID",self.copy_link_id))
+
+        port_card,self.link_search_port=card("Search-port (UDP)","—")
+        self.link_search_port.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.link_search_port.setAccessibleName("Search-port (UDP)")
+        port_card.layout().addWidget(label("Search-porten må være lik på serveren og alle E-Link-enhetene som skal kommunisere.","Muted",True))
+        port_card.layout().addStretch()
+        cards=row(id_card,port_card)
+        cards.setStretch(0,1);cards.setStretch(1,1)
+        link.addLayout(cards)
+
+        link.addWidget(label("Enhetene må være på samme lokalnett. De kobler seg til serverens ID uten manuell registrering.","Muted",True))
+        self.link_token_hint=label("Felles token kreves for kommandoer.","Muted",True)
+        self.link_token_hint.hide();link.addWidget(self.link_token_hint)
+        self.link_error=label("",wrap=True)
+        self.link_error.setStyleSheet(f"color:{RED}")
+        self.link_error.hide();link.addWidget(self.link_error)
+        self.peer_group,form=group("Tilkoblede enheter (0)")
+        self.peer_group.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Maximum)
+        self.peer_empty=label("Ingen enheter tilkoblet",wrap=True)
+        form.addRow(self.peer_empty)
+        self.peers=table(["Enhetens E-Link-ID","Status"])
+        self.peers.horizontalHeader().setStretchLastSection(False)
+        self.peers.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        self.peers.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
+        self.peers.setMinimumHeight(180)
+        self.peers.setMaximumHeight(320)
+        self.peers.hide();form.addRow(self.peers)
+        link.addWidget(self.peer_group)
+        link.addStretch(1)
         settings=self.page("Innstillinger","Endre alle serverinnstillinger her. Lagre, og start serveren på nytt for nettverks- og lysendringer.")
         self.settings=SettingsPanel(self,self.store,self.saved);settings.addWidget(self.settings)
         settings.addLayout(row(button("Åpne lydklippmappe",self.open_songs),button("Client manual",lambda:read_manual(self))))
@@ -78,11 +125,12 @@ class ServerWindow(Shell):
         if self.store.notice:
             warning=label(self.store.notice,wrap=True)
             warning.setStyleSheet(f"color:{AMBER}")
-            home.insertWidget(2,warning)
+            home.insertWidget(1,warning)
             self.settings.message.setText(self.store.notice)
             self.migration_notice=warning
         if self.cfg["auto_start"]:QTimer.singleShot(100,self.start)
     def update_addresses(self):
+        if self.address_config is None:return
         host,port,enabled=self.address_config
         if host=="0.0.0.0":
             addresses=sorted({a.toString() for a in QNetworkInterface.allAddresses()
@@ -94,12 +142,58 @@ class ServerWindow(Shell):
                 except OSError:pass
         else:
             addresses=[host]
+        self.addresses=addresses
+        self.update_server_indicator()
+
+    def update_server_indicator(self):
+        if self.address_config is None:return
+        _,port,enabled=self.address_config
+        addresses=self.addresses
+        if self.transition:
+            state="Server stopper" if self.core is not None else "Server starter"
+            color=AMBER
+        else:
+            state="Server aktiv" if self.server_running else "Server stoppet"
+            color=(GREEN if addresses else AMBER) if self.server_running else MUTED
+        primary=addresses[0] if addresses else "Ingen IP"
+        extra=f" +{len(addresses)-1}" if len(addresses)>1 else ""
         ips="   ·   ".join(addresses) or "Ingen aktiv IPv4-adresse"
         suffix=f"TCP-port {port}" if enabled else "TCP deaktivert"
-        primary=addresses[0] if addresses else "Ikke funnet"
-        extra=f" +{len(addresses)-1}" if len(addresses)>1 else ""
-        self.indicator("ip",f"IP {primary}{extra}",GREEN if addresses else MUTED,
-                       f"Server-IP: {ips}\n{suffix}")
+        self.indicator("server",f"{state} · {primary}{extra}",color,
+                       f"{state}\nServer-IP: {ips}\n{suffix}")
+
+    def copy_link_id(self):
+        QApplication.clipboard().setText(self.link_id.text())
+        self.notice("Serverens E-Link-ID er kopiert")
+
+    def refresh_elink_page(self,st,cfg):
+        self.link_id.setText(cfg["elink_id"])
+        self.link_search_port.setText(str(cfg["elink_udp_port"]))
+        if st["elink_error"]:
+            status,color="Tilkoblingsfeil",RED
+        elif st["elink"]:
+            status,color="E-Link aktiv",GREEN
+        elif not cfg["elink_enabled"]:
+            status,color="E-Link deaktivert",MUTED
+        elif not st["running"]:
+            status,color="Server stoppet",MUTED
+        else:
+            status,color="E-Link ikke aktiv",AMBER
+        set_status(self.link_info,status,color)
+        self.link_token_hint.setVisible(bool(cfg["elink_token"]))
+        self.link_error.setText(st["elink_error"])
+        self.link_error.setVisible(bool(st["elink_error"]))
+
+        peers=tuple((peer,"Tilkoblet") for peer in st["peers"])
+        if self.peer_rows!=peers:
+            put_rows(self.peers,peers)
+            self.peer_rows=peers
+        self.peer_group.setTitle(f"Tilkoblede enheter ({len(peers)})")
+        self.peer_empty.setText("Ingen enheter tilkoblet ennå." if st["elink"] else
+                                "Enheter vises her når E-Link er aktiv.")
+        self.peer_group.layout().setRowVisible(self.peer_empty,not peers)
+        self.peer_group.layout().setRowVisible(self.peers,bool(peers))
+        self.peer_group.setMaximumHeight(16777215 if peers else 86)
 
     def change_upload(self,enabled):
         if self.core is None or self.transition:return
@@ -190,26 +284,27 @@ class ServerWindow(Shell):
             cfg=self.store.data
         else:
             st=self.core.snapshot();cfg=self.core.cfg
+        self.server_running=st["running"]
         config=(cfg["bind_host"],cfg["serverPort"],cfg["legacy_tcp_enabled"])
         if config!=self.address_config:
             self.address_config=config
             self.update_addresses()
+        else:
+            self.update_server_indicator()
         remaining=self.core.upload_seconds() if self.core else 0
         self.settings.upload_open.setEnabled(bool(st["tcp"] and not self.transition))
         self.settings.upload_open.setText("Forny i 5 min" if remaining else "Godta MP3-opplasting i 5 min")
         self.settings.upload_close.setEnabled(bool(remaining and not self.transition))
         set_status(self.settings.upload_state,f"MP3 · {remaining//60:02d}:{remaining%60:02d}" if remaining else "Stengt" if st["tcp"] else "TCP av",GREEN if remaining else MUTED)
-        set_status(self.tcp_status,"Aktiv" if st["tcp"] else "Av",GREEN if st["tcp"] else MUTED)
-        set_status(self.link_status,f"Aktiv · {len(st['peers'])}" if st["elink"] else "Feil" if st["elink_error"] else "Av",GREEN if st["elink"] else RED if st["elink_error"] else MUTED)
         light=st["light"]
-        set_status(self.light_status,cfg["LIGHT_SYSTEM"]+(" · Tilkoblet" if light["connected"] else " · Frakoblet"),GREEN if light["connected"] else MUTED)
-        set_status(self.audio_status,"Klar" if st["audio"] else "Av",GREEN if st["audio"] else MUTED)
         self.stop_audio.setEnabled(bool(st["running"] and st["audio"]))
-        self.indicator("server","Server aktiv" if st["running"] else "Server stoppet",GREEN if st["running"] else MUTED)
         self.indicator("tcp","TCP · "+str(cfg["serverPort"]) if st["tcp"] else "TCP av",GREEN if st["tcp"] else MUTED)
-        self.indicator("link","E-Link · "+self.link_status.text(),GREEN if st["elink"] else RED if st["elink_error"] else MUTED,str(st["elink_error"] or ""))
-        self.indicator("light",self.light_status.text(),GREEN if light["connected"] else MUTED)
-        self.indicator("audio",st["song"] or "Lyd · "+self.audio_status.text(),GREEN if st["audio"] else MUTED)
+        count=len(st["peers"])
+        link_text=f"E-Link · {count} enhet" + ("" if count==1 else "er") if st["elink"] else "E-Link · Feil" if st["elink_error"] else "E-Link av"
+        self.indicator("link",link_text,GREEN if st["elink"] else RED if st["elink_error"] else MUTED,str(st["elink_error"] or ""))
+        self.indicator("light",cfg["LIGHT_SYSTEM"]+(" · Tilkoblet" if light["connected"] else " · Frakoblet"),GREEN if light["connected"] else MUTED)
+        audio_text="Lyd · Spiller" if st["playing"] else "Lyd · Klar" if st["audio"] else "Lyd av"
+        self.indicator("audio",audio_text,GREEN if st["audio"] else MUTED,st["song"] or audio_text)
         takeover="Takeover" in st["broadcasts"]
         self.indicator("mix","Takeover aktiv" if takeover else "Takeover av",AMBER if takeover else MUTED)
         self.song_status.setText(st["song"] or "Ingen lydklipp spilles")
@@ -217,15 +312,8 @@ class ServerWindow(Shell):
         self.progress.setValue(min(1000,int(1000*elapsed/duration)) if duration else 0)
         self.timing.setText(f"{self.fmt(elapsed)} / {self.fmt(duration)}  •  {self.fmt(max(0,duration-elapsed))} igjen")
         set_status(self.spotify,"Pauset" if st["spotify_paused"] else "Dempet" if st["spotify_muted"] else "Ingen aktiv pause",AMBER if st["spotify_muted"] or st["spotify_paused"] else MUTED)
-        set_status(self.takeover,"Lyd kuttet" if "Takeover" in st["broadcasts"] else "Lyd aktiv",AMBER if "Takeover" in st["broadcasts"] else GREEN)
         self.broadcasts.setText("\n".join("● "+n for n in st["broadcasts"]) or "Ingen aktive broadcasts")
-        access="Felles token" if cfg["elink_token"] else "Åpent API uten token"
-        self.link_info.setText(st["elink_error"] or ("Aktiv · "+access if st["elink"] else "Deaktivert"))
-        self.link_id.setToolTip("Felles token kreves" if cfg["elink_token"] else "Uten token")
-        self.link_id.setText(f"{cfg['elink_id']} · TCP {cfg['elink_tcp_port']} · UDP {cfg['elink_udp_port']}")
-        peers=tuple((peer,"Tilkoblet") for peer in st["peers"])
-        if self.peer_rows!=peers:
-            put_rows(self.peers,peers);self.peer_rows=peers
+        self.refresh_elink_page(st,cfg)
         ms=light.get("latency_ms")
         self.light_info.setText(f"{cfg['LIGHT_SYSTEM']} · {light['phase']}"+(f" · {ms:.1f} ms" if ms is not None else ""))
         buttons=light.get("buttons",[]);names=[b["name"] for b in buttons]
