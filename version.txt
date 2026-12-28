@@ -15,12 +15,12 @@ VSVersionInfo(
                 '041404B0',
                 [
                     StringStruct('CompanyName', 'Elektra'),
-                    StringStruct('FileDescription', 'Elektra Kontoret Server'),
+                    StringStruct('FileDescription', 'Elektra Control Server'),
                     StringStruct('FileVersion', '1.0.0'),
-                    StringStruct('InternalName', 'Kontoret Server'),
+                    StringStruct('InternalName', 'Elektra Control Server'),
                     StringStruct('LegalCopyright', 'Copyright Elektra 2026'),
-                    StringStruct('OriginalFilename', 'Kontoret Server.exe'),
-                    StringStruct('ProductName', 'Elektra Kontoret System'),
+                    StringStruct('OriginalFilename', 'Elektra Control Server.exe'),
+                    StringStruct('ProductName', 'Elektra Control Server'),
                     StringStruct('ProductVersion', '1.0.0')
                 ]
             )

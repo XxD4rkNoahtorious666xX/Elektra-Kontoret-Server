@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# PyInstaller og Inno Setup
+build/
+dist/
+Output/
+installer/
+*.spec
+*.exe
+*.pkg
+*.pyz
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+
+# Lokal konfigurasjon
+config.json
+config.backup.json
+config.py
+config_backup.py
+
+# Brukerdata
+sanger_kontoret/
+*.log

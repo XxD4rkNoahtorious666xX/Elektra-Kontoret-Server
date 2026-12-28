@@ -1,11 +1,10 @@
-pyinstaller
-customtkinter
-pygame
+PySide6>=6.7,<7
+pygame>=2.6,<3
 pyautogui
 pycaw
 comtypes
 pywin32
 python-osc
-tabulate
 pyserial>=3.5
 websocket-client
+pyinstaller>=6,<7

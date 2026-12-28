@@ -72,7 +72,9 @@ class QLCManager:
         root = ET.parse(path).getroot()
         ids = set()
         excluded = set()
-        for node in root.find("{*}VirtualConsole").iter():
+        console = root.find("{*}VirtualConsole")
+        if console is None: raise ValueError("Prosjektet mangler VirtualConsole")
+        for node in console.iter():
             if node.tag.split('}')[-1].lower() != 'button':
                 continue
             mode = node.get('Action', node.get('Mode', ''))
@@ -91,7 +93,7 @@ class QLCManager:
         self.log(f'QLC+: Prosjekt lest, {len(ids)} Flash-knapper funnet')
 
     def is_flash(self, ident, widget):
-        return ident in self.flash_ids
+        return ident in self.flash_ids or (not self.flash_ids and widget.get("name", "").strip().casefold() in self.flash_names)
 
     def excluded(self, ident, widget):
         return "button" in widget["type"].lower() and (ident in self.excluded_ids or widget["name"].strip().casefold() in self.excluded_names)
@@ -233,7 +235,11 @@ class QLCManager:
                     next_poll = time.monotonic()+.5 if self.ws else time.monotonic()+2
                 continue
             if action == 'close':
-                self.disconnect(); future.set_result(None); return
+                try:
+                    if self.saved is not None: self.restore()
+                except Exception as e: self.log(f'QLC+: Gjenoppretting ved avslutning feilet: {e}')
+                finally: self.disconnect(); future.set_result(None)
+                return
             try:
                 self.phase = {"begin":"Klargjør scene", "restore":"Gjenoppretter", "osc":"Sender OSC"}.get(action, action)
                 result = {'begin':self.begin,'restore':self.restore,'osc':self.osc,'project':self.project}[action](*args)
