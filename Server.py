@@ -116,7 +116,7 @@ class ServerWindow(Shell):
         link.addStretch(1)
         settings=self.page("Innstillinger","Endre alle serverinnstillinger her. Lagre, og start serveren på nytt for nettverks- og lysendringer.")
         self.settings=SettingsPanel(self,self.store,self.saved);settings.addWidget(self.settings)
-        settings.addLayout(row(button("Åpne lydklippmappe",self.open_songs),button("Client manual",lambda:read_manual(self))))
+        settings.addLayout(row(button("Åpne lydklippmappe",self.open_songs),button("Kommandooversikt",lambda:read_manual(self))))
         settings.addStretch()
         logs=self.page("Logg");self.logview=logbox();self.logview.setMinimumHeight(460);logs.addWidget(self.logview,1)
         self.finish_nav();self.show_page("Oversikt")

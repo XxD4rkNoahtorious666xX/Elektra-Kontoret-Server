@@ -1,4 +1,4 @@
-"""GUI smoke test: starts both window types, opens each page, saves settings.
+"""GUI smoke test: starts the server window, opens each page, saves settings.
 Run on a desktop or with QT_QPA_PLATFORM=offscreen."""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
@@ -7,12 +7,10 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication, QPushButton
 from eks_config import ConfigStore
 from Server import ServerWindow
-from Client import ClientWindow
-
 def main():
     app=QApplication.instance() or QApplication([])
     with tempfile.TemporaryDirectory() as tmp:
-        for cls,role in [(ServerWindow,"Server"),(ClientWindow,"Client")]:
+        for cls,role in [(ServerWindow,"Server")]:
             store=ConfigStore(role,Path(tmp),Path(tmp)/"missing.py")
             win=cls(store);win.resize(900,620);win.show();app.processEvents()
             assert set(win.buttons)==set(win.pages)

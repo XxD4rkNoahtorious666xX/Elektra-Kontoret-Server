@@ -54,25 +54,6 @@ python -m PyInstaller ^
 
 if errorlevel 1 goto error
 
-echo Bygger Elektra Control Client...
-
-python -m PyInstaller ^
-    --clean ^
-    --noconfirm ^
-    --onefile ^
-    --windowed ^
-    --name "Elektra Control Client" ^
-    --icon "ELC_client.ico" ^
-    --version-file "version_client.txt" ^
-    --add-data "ELC_client.ico;." ^
-    --add-data "palett.json;." ^
-    --add-data "Funksjoner_manual.txt;." ^
-    --collect-all elink ^
-    --hidden-import elink._native ^
-    Client.py
-
-if errorlevel 1 goto error
-
 echo Leter etter Inno Setup...
 
 set "ISCC="

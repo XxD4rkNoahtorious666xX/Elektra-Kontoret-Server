@@ -1,6 +1,6 @@
 # Elektra Control Server – PySide6
 
-Ny server og klient med felles Qt-tema. Eksisterende EKS TCP-protokoll, E-Link 0.2.0,
+Server med Qt-tema. GUI-klienten ligger i et eget repository. Eksisterende EKS TCP-protokoll, E-Link 0.3.0,
 Spotify/lydklipp, RFID og QLC+/ELC+ er fortsatt tilgjengelig.
 
 ## Oppdatering av eksisterende prosjekt (Windows)
@@ -22,27 +22,25 @@ I PowerShell, i repoets rot:
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip install "elektra-elink @ git+https://github.com/XxD4rkNoahtorious666xX/ELink-library.git@df182e4"
+.\.venv\Scripts\python.exe -m pip install .\vendor\E-Link_v0.3.0_TCP.zip
 .\.venv\Scripts\python.exe Server.py
-# I en annen terminal:
-.\.venv\Scripts\python.exe Client.py
 ```
 
-E-Link er valgfritt ved kjøring fra kilde, men inkludert i begge Windows-bygg.
+E-Link er valgfritt ved kjøring fra kilde, men inkludert i serverens Windows-bygg.
 Åpne Innstillinger, velg lysmotor og lagre. Start serveren. Åpne klienten,
 sett samme serveradresse og port, lagre og koble til. Serveren kan settes til
 automatisk oppstart og klienten til automatisk tilkobling.
 
 ## Felles fargepalett
 
-Rediger `palett.json` og start serveren og klienten på nytt. Behold feltnavnene
+Rediger `palett.json` og start serveren på nytt. Behold feltnavnene
 og bruk seks heksadesimale sifre etter #. Eksempelvis styrer `ACCENT` ikonet
 og rammen på aktivt menyvalg. `PANEL` styrer sidemenyen og statuslinjen.
 `SUCCESS`, `WARNING` og `ERROR` styrer statusfarger. Ikonfilene for Windows
 endres ikke.
 
 Ved kjøring fra Python ligger filen ved siden av Server.py. Etter installasjon
-ligger den i installasjonsmappen over Server og Client. Ingen ny kompilering
+ligger den i installasjonsmappen over Server. Ingen ny kompilering
 kreves for å endre farger. Oppdateringer beholder den lokale paletten.
 Ved feil i den installerte paletten bruker programmet innebygde standardfarger.
 
@@ -74,7 +72,7 @@ Under **Innstillinger → Generelt** åpner **Godta MP3-opplasting i 5 min** mot
 fornye timeren eller stenge tidlig. Etter tidsfristen avvises nye opplastinger.
 En overføring som allerede er godkjent, kan fullføres innen sin egen grense
 på fem minutter. Serveren starter alltid med stengt mottak, uansett eldre
-innstillinger. MP3 krever aktiv TCP-server, også med E-Link som transport.
+innstillinger. MP3 kan overføres direkte via E-Link eller den eldre TCP-serveren.
 
 ELC+ bruker API-navn direkte. Oppdater eldre scenereferanser i kortene ved behov.
 
@@ -93,7 +91,7 @@ Token sendes ukryptert og lagres lokalt i JSON. Den separate TCP-serveren
 krever ingen token. Bruk et avgrenset, betrodd lokalnett.
 AppId, datamapper, eksisterende standard-ID-er for E-Link og filnavnet på
 installasjonspakken er beholdt for kompatibilitet. De nye programfilene heter
-Elektra Control Server.exe og Elektra Control Client.exe. Oppdater eventuelle
+Elektra Control Server.exe. Oppdater eventuelle
 egne snarveier og startkommandoer som bruker de gamle navnene.
 
 ## GitHub Actions
