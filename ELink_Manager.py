@@ -1,8 +1,9 @@
-"""Valgfri ECS-transport over eksisterende E-Link-protokoll v1."""
+"""Valgfri ECS-transport over E-Link 0.3 rå TCP-strøm."""
 import hmac
 import json
 import math
 import threading
+import time
 from pathlib import PureWindowsPath
 
 COMMANDS = frozenset({
@@ -13,9 +14,11 @@ COMMANDS = frozenset({
 
 def load_elink():
     try:
-        from elink import ELink, _native
+        from elink import ELink, StreamEvent, _native
+        if not hasattr(ELink,"receive_event") or not hasattr(ELink,"get_session"):
+            raise ImportError("E-Link 0.3 kreves")
     except ImportError as exc:
-        raise RuntimeError("Installer riktig C++-wheel for elektra-elink (0.2.0) i ECS-miljøet.") from exc
+        raise RuntimeError("Installer riktig C++-wheel for elektra-elink (0.3.0) i ECS-miljøet.") from exc
     return ELink
 
 
@@ -97,28 +100,36 @@ def validate_args(command, args):
     raise ValueError("Ukjent kommando")
 
 
+MAX_LINE = 65536
+MAX_REPLY = 1024 * 1024
+MAX_UPLOADS = 4
+
+
 class ELinkManager:
     def __init__(self, *, device_id, tcp_port, udp_port, broadcast_ip,
-                 dispatch, log, token="", link_factory=None):
+                 dispatch, log, token="", link_factory=None, upload_factory=None):
         self.token=token.encode("utf-8")
-        factory = link_factory or load_elink()
-        self.link = factory(device_id, network_broadcast_ip=broadcast_ip,
-                            connect_port=tcp_port, search_port=udp_port)
-        self.dispatch = dispatch
-        self.log = log
-        self.thread = None
-        self.closing = threading.Event()
+        factory=link_factory or load_elink()
+        self.link=factory(device_id, network_broadcast_ip=broadcast_ip,
+                          connect_port=tcp_port, search_port=udp_port)
+        self.dispatch=dispatch
+        self.upload_factory=upload_factory
+        self.log=log
+        self.thread=None
+        self.closing=threading.Event()
+        self.sessions={}
 
     def start(self):
-        self.link.start()
-        self.thread = threading.Thread(target=self._loop, daemon=True, name="E-Link Manager")
+        if self.link.start() is False:
+            raise RuntimeError(self.link.last_error or "Kunne ikke starte E-Link")
+        self.thread=threading.Thread(target=self._loop, daemon=True, name="E-Link Manager")
         self.thread.start()
 
     def stop(self):
         self.closing.set()
         self.link.stop()
         if self.thread is not None:
-            self.thread.join(timeout=2)
+            self.thread.join(timeout=3)
 
     @property
     def running(self):
@@ -127,63 +138,113 @@ class ELinkManager:
     def connections(self):
         return self.link.get_connections()
 
-    def _reply(self, peer, response):
+    def _reply(self,peer,session,response):
         try:
-            if len(json.dumps(response, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 60_000:
-                raise ValueError("Svar for stort")
-            sent = self.link.send(peer, response)
-        except (TypeError, ValueError):
-            sent = self.link.send(peer, {
-                "request_id": response["request_id"], "success": False,
-                "error": "Svaret kan ikke sendes som én E-Link-melding",
-            })
-        if not sent:
-            self.log(f"Svar til {peer!r} kunne ikke leveres")
+            data=json.dumps(response,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()+b"\n"
+            if len(data)>MAX_REPLY:raise ValueError("Svar for stort")
+        except (TypeError,ValueError):
+            data=json.dumps({"request_id":response["request_id"],"success":False,
+                             "error":"Svaret er for stort eller ugyldig"}).encode()+b"\n"
+        if not self.link.send(peer,data,session=session):
+            self.log(f"Svar til {peer!r} kunne ikke legges i sendekø")
+            return False
+        return True
 
-    def handle(self, peer, payload):
-        request_id = payload.get("request_id")
-        if not (type(request_id) is int or isinstance(request_id, str) and len(request_id) <= 128):
-            request_id = None
-        response = {"request_id": request_id, "success": False}
-        token = payload.get("token")
-        if self.token and (not isinstance(token,str) or
-                not hmac.compare_digest(token.encode("utf-8"),self.token)):
-            response["error"] = "Ingen tilgang"
+    def handle(self,peer,session,payload,state):
+        request_id=payload.get("request_id")
+        if not (type(request_id) is int or isinstance(request_id,str) and len(request_id)<=128):
+            request_id=None
+        response={"request_id":request_id,"success":False}
+        token=payload.get("token")
+        if self.token and (not isinstance(token,str) or not hmac.compare_digest(token.encode("utf-8"),self.token)):
+            response["error"]="Ingen tilgang"
         elif request_id is None:
-            response["error"] = "request_id mangler eller er ugyldig"
+            response["error"]="request_id mangler eller er ugyldig"
         else:
-            command = payload.get("command")
-            if not isinstance(command, str) or command not in COMMANDS:
-                response["error"] = "Kommando ikke tillatt"
-            else:
-                try:
-                    args = validate_args(command, payload.get("args", []))
-                except (ValueError, OverflowError, TypeError) as exc:
-                    response["error"] = str(exc)
-                else:
-                    try:
-                        result = self.dispatch(command, args)
-                        response.update(success=True, result=result)
-                        self.log(f"{peer!r}: {command}")
-                    except Exception as exc:
-                        self.log(f"{peer!r}: {command} feilet ({type(exc).__name__})")
-                        response["error"] = "Kommandoen feilet på serveren"
-        self._reply(peer, response)
+            command=payload.get("command")
+            try:
+                if command=="save_mp3":
+                    args=payload.get("args")
+                    if not isinstance(args,list) or self.upload_factory is None:
+                        raise ValueError("MP3-opplasting er ikke tilgjengelig")
+                    if sum(v["upload"] is not None for v in self.sessions.values())>=MAX_UPLOADS:
+                        raise ValueError("For mange samtidige opplastinger")
+                    state["upload"]=self.upload_factory(args)
+                    state["request_id"]=request_id
+                    if not self._reply(peer,session,dict(request_id=request_id,success=True,phase="ready")):
+                        raise ConnectionError("Kunne ikke bekrefte opplasting")
+                    return
+                if not isinstance(command,str) or command not in COMMANDS:
+                    raise ValueError("Kommando ikke tillatt")
+                args=validate_args(command,payload.get("args",[]))
+                result=self.dispatch(command,args)
+                response.update(success=True,result=result)
+                self.log(f"{peer!r}: {command}")
+            except (ValueError,TypeError,OverflowError,PermissionError) as exc:
+                response["error"]=str(exc)
+            except Exception as exc:
+                self.log(f"{peer!r}: {command} feilet ({type(exc).__name__})")
+                response["error"]="Kommandoen feilet på serveren"
+                if state["upload"] is not None:
+                    self._drop(peer,session,disconnect=True)
+                    return
+        self._reply(peer,session,response)
+
+    def _drop(self,peer,session,disconnect=False):
+        state=self.sessions.pop((peer,session),None)
+        if state and state["upload"] is not None:
+            state["upload"].abort()
+        if disconnect and self.link.get_session(peer)==session:
+            self.link.disconnect(peer)
+
+    def _data(self,peer,session,data):
+        key=(peer,session)
+        state=self.sessions.get(key)
+        if state is None:return
+        while data and key in self.sessions:
+            transfer=state["upload"]
+            if transfer is not None:
+                n=min(len(data),transfer.remaining)
+                transfer.write(data[:n])
+                data=data[n:]
+                if transfer.remaining==0:
+                    result=transfer.finish()
+                    transfer.abort()
+                    state["upload"]=None
+                    self._reply(peer,session,dict(request_id=state["request_id"],success=True,phase="complete",result=result))
+                continue
+            line,sep,rest=data.partition(b"\n")
+            if len(state["buffer"])+len(line)>MAX_LINE:raise ValueError("Forespørsel for stor")
+            state["buffer"].extend(line)
+            if not sep:return
+            raw=bytes(state["buffer"]);state["buffer"].clear()
+            data=rest
+            payload=json.loads(raw.decode("utf-8"))
+            if not isinstance(payload,dict):raise ValueError("Forventet JSON-objekt")
+            self.handle(peer,session,payload,state)
 
     def _loop(self):
-        previous = set()
-        while self.running:
-            try:
-                item = self.link.receive(timeout=0.5)
-                current = set(self.connections())
-                for peer in sorted(current - previous):
-                    self.log(f"Tilkoblet: {peer!r}")
-                for peer in sorted(previous - current):
-                    self.log(f"Frakoblet: {peer!r}")
-                previous = current
-                if item and not self.closing.is_set():
-                    self.handle(*item)
-            except Exception as exc:
-                if not self.closing.is_set():
-                    self.log(f"Meldingsfeil: {type(exc).__name__}")
-                    self.closing.wait(0.2)
+        try:
+            while self.running:
+                event=self.link.receive_event(timeout=.25)
+                if event:
+                    peer,session=event.sender,event.session
+                    try:
+                        if event.kind=="connected":
+                            self.sessions[(peer,session)]={"buffer":bytearray(),"upload":None,"request_id":None}
+                            self.log(f"Tilkoblet: {peer!r}")
+                        elif event.kind=="disconnected":
+                            self._drop(peer,session)
+                            self.log(f"Frakoblet: {peer!r}")
+                        elif event.kind=="data":
+                            self._data(peer,session,event.data)
+                    except Exception as exc:
+                        self.log(f"{peer!r}: E-Link-strøm avbrutt ({type(exc).__name__})")
+                        self._drop(peer,session,disconnect=True)
+                for (peer,session),state in list(self.sessions.items()):
+                    if state["upload"] is not None:
+                        try:state["upload"].check()
+                        except TimeoutError:self._drop(peer,session,disconnect=True)
+        finally:
+            for peer,session in list(self.sessions):
+                self._drop(peer,session)

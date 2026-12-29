@@ -17,27 +17,20 @@ if errorlevel 1 goto error
 
 echo Kontrollerer E-Link-biblioteket...
 
-rem ELINK_WHEEL kan settes til en lokal wheel-fil for bygg uten kildekompilering.
-rem I CI brukes den faste revisjonen fra ELink-library.
+rem Bruk den medsendte 0.3.0-kildepakken, eller en lokal 0.3.0-wheel.
 if defined ELINK_WHEEL (
     python -m pip install "%ELINK_WHEEL%"
     if errorlevel 1 goto error
 ) else (
-    if /I "%GITHUB_ACTIONS%"=="true" (
-        python -m pip install "elektra-elink @ git+https://github.com/XxD4rkNoahtorious666xX/ELink-library.git@df182e4"
+    python -c "from elink import ELink, StreamEvent, _native; assert hasattr(ELink, 'receive_event')" >nul 2>&1
+    if errorlevel 1 (
+        python -m pip install "vendor\E-Link_v0.3.0_TCP.zip"
         if errorlevel 1 goto error
-    ) else (
-        python -c "from elink import ELink, _native" >nul 2>&1
-        if errorlevel 1 (
-            python -m pip install "elektra-elink @ git+https://github.com/XxD4rkNoahtorious666xX/ELink-library.git@df182e4"
-            if errorlevel 1 goto error
-        )
     )
 )
-
-python -c "from elink import ELink, _native; print('E-Link native OK:', _native.__file__)"
+python -c "from elink import ELink, StreamEvent, _native; assert hasattr(ELink, 'receive_event'); print('E-Link 0.3 native OK:', _native.__file__)"
 if errorlevel 1 (
-    echo FEIL: E-Link kunne ikke lastes. Kontroller Python-miljo og eventuell lokal elink.py.
+    echo FEIL: E-Link 0.3 kreves. Bruk riktig wheel eller installer C++ Build Tools.
     goto error
 )
 

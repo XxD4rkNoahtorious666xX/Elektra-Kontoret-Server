@@ -306,7 +306,7 @@ class SettingsPanel(QWidget):
             self.upload_close=button("Steng nå",lambda:parent.change_upload(False))
             self.upload_state=label("Stengt")
             layout.addRow(row(self.upload_open,self.upload_state,self.upload_close))
-            layout.addRow(label("Krever aktiv TCP-server. Knappene virker med én gang.","Muted",True))
+            layout.addRow(label("Krever aktiv TCP-server eller E-Link. Knappene virker med én gang.","Muted",True))
         general.addWidget(label("Lydklipp og database beholdes i brukerens datamappe. Konfigurasjon lagres lokalt.","Muted",True));general.addStretch()
         net=tab("Nettverk")
         if self.role=="Server":
@@ -325,7 +325,7 @@ class SettingsPanel(QWidget):
         else:
             f=subsection(net,"Serverforbindelse");self.field(f,"transport","Metode",combo(["TCP","E-Link"]))
             self.field(f,"server_host","Server-IP / vertsnavn",line());self.field(f,"server_port","TCP-port",spin(12000))
-            net.addWidget(label("MP3-opplasting bruker TCP. E-Link kobler til via serverens E-Link-ID.","Muted",True))
+            net.addWidget(label("MP3-opplasting bruker valgt tilkoblingsmetode. E-Link kobler til via serverens E-Link-ID.","Muted",True))
         link=tab("E-Link");f=subsection(link,"Oppdagelse og tilkobling")
         if self.role=="Server": self.field(f,"elink_enabled","Status",check("Aktiver E-Link"))
         self.field(f,"elink_id","Egen ID",line())

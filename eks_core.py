@@ -18,6 +18,42 @@ import database as db
 DB_NAME="min_database.db"
 
 
+class MP3Upload:
+    """One bounded, streaming upload. Publish only after all bytes arrive."""
+    def __init__(self,path,size,closing,log):
+        self.path=path
+        self.remaining=size
+        self.closing=closing
+        self.log=log
+        self.deadline=time.monotonic()+300
+        self.idle_until=time.monotonic()+15
+        fd,self.temp=tempfile.mkstemp(prefix=".upload-",dir=path.parent)
+        self.stream=os.fdopen(fd,"wb")
+
+    def check(self):
+        if self.closing.is_set() or time.monotonic()>min(self.deadline,self.idle_until):
+            raise TimeoutError("Opplasting avbrutt")
+
+    def write(self,data):
+        self.check()
+        if len(data)>self.remaining:raise ValueError("Ugyldig filstørrelse")
+        self.stream.write(data)
+        self.remaining-=len(data)
+        self.idle_until=time.monotonic()+15
+
+    def finish(self):
+        self.check()
+        if self.remaining:raise ValueError("Ufullstendig MP3-fil")
+        self.stream.close()
+        os.replace(self.temp,self.path)
+        self.log("MP3 mottatt: "+self.path.name)
+        return "MP3-fil mottatt og lagret"
+
+    def abort(self):
+        self.stream.close()
+        if os.path.exists(self.temp):os.unlink(self.temp)
+
+
 class ServerCore:
     def __init__(self, cfg, *, song_dir=None, light_factory=None, audio_enabled=True):
         self.cfg=validate(cfg,"Server")
@@ -112,7 +148,7 @@ class ServerCore:
                     try:
                         self.elink=ELinkManager(device_id=self.cfg["elink_id"],tcp_port=self.cfg["elink_tcp_port"],
                             udp_port=self.cfg["elink_udp_port"],broadcast_ip=self.cfg["elink_broadcast_ip"],
-                            token=self.cfg["elink_token"],dispatch=self.dispatch,log=lambda m:self.log("E-Link: "+m))
+                            token=self.cfg["elink_token"],dispatch=self.dispatch,upload_factory=self.begin_mp3,log=lambda m:self.log("E-Link: "+m))
                         self.elink.start(); self.update(elink=True)
                         self.log("E-Link aktiv som "+self.cfg["elink_id"])
                     except Exception as e:
@@ -203,8 +239,8 @@ class ServerCore:
 
     def set_upload_enabled(self,enabled):
         with self.lock:
-            if enabled and (self.closing.is_set() or not self.state["tcp"]):
-                raise RuntimeError("Start TCP-serveren først.")
+            if enabled and (self.closing.is_set() or not (self.state["tcp"] or self.state["elink"])):
+                raise RuntimeError("Start TCP-serveren eller E-Link først.")
             self.upload_until=time.monotonic()+300 if enabled else 0.0
             self.log("MP3-mottak åpnet i 5 min" if enabled else "MP3-mottak stengt")
 
@@ -212,32 +248,30 @@ class ServerCore:
         with self.lock:
             return max(0,math.ceil(self.upload_until-time.monotonic()))
 
-    def receive_mp3(self,sock,args,initial):
-        # Existing transfers may finish within the separate 300-second limit.
-        if not self.upload_seconds():raise PermissionError("MP3-mottak er stengt. Åpne det under Innstillinger → Generelt på serveren.")
+    def begin_mp3(self,args):
+        if not self.upload_seconds() or self.closing.is_set():
+            raise PermissionError("MP3-mottak er stengt. Åpne det under Innstillinger → Generelt på serveren.")
         if len(args)!=2 or not isinstance(args[0],str) or type(args[1]) is not int:
             raise ValueError("Ugyldig MP3-header")
         name,size=args
-        if PureWindowsPath(name).name!=name or any(x in name for x in ':*?<>|/\\\"') or not name.lower().endswith(".mp3") or len(name)>200:
+        if (PureWindowsPath(name).name!=name or any(ord(c)<32 or c in ':*?<>|/\\\"' for c in name)
+                or not name.lower().endswith(".mp3") or len(name)>200):
             raise ValueError("Ugyldig MP3-filnavn")
         if not 0<size<=MAX_MP3:raise ValueError("MP3 må være 1 byte–100 MiB")
-        if len(initial)>size:raise ValueError("Ugyldig filstørrelse")
-        path=self.song_dir/("M_"+name)
-        fd,temp=tempfile.mkstemp(prefix=".upload-",dir=self.song_dir)
+        return MP3Upload(self.song_dir/("M_"+name),size,self.closing,self.log)
+
+    def receive_mp3(self,sock,args,initial):
+        transfer=self.begin_mp3(args)
         try:
-            with os.fdopen(fd,"wb") as stream:
-                stream.write(initial); count=len(initial)
-                deadline=time.monotonic()+300
-                while count<size:
-                    if self.closing.is_set() or time.monotonic()>deadline:raise TimeoutError("Opplasting avbrutt")
-                    part=sock.recv(min(65536,size-count))
-                    if not part:raise ConnectionError("Ufullstendig MP3-fil")
-                    stream.write(part); count+=len(part)
-            os.replace(temp,path)
+            transfer.write(initial)
+            while transfer.remaining:
+                transfer.check()
+                part=sock.recv(min(65536,transfer.remaining))
+                if not part:raise ConnectionError("Ufullstendig MP3-fil")
+                transfer.write(part)
+            return transfer.finish()
         finally:
-            if os.path.exists(temp):os.unlink(temp)
-        self.log("MP3 mottatt: "+path.name)
-        return "MP3-fil mottatt og lagret"
+            transfer.abort()
 
     def dispatch(self,command,args,*,local=False):
         if self.closing.is_set():raise RuntimeError("Serveren avsluttes")

@@ -292,10 +292,10 @@ class ServerWindow(Shell):
         else:
             self.update_server_indicator()
         remaining=self.core.upload_seconds() if self.core else 0
-        self.settings.upload_open.setEnabled(bool(st["tcp"] and not self.transition))
+        self.settings.upload_open.setEnabled(bool((st["tcp"] or st["elink"]) and not self.transition))
         self.settings.upload_open.setText("Forny i 5 min" if remaining else "Godta MP3-opplasting i 5 min")
         self.settings.upload_close.setEnabled(bool(remaining and not self.transition))
-        set_status(self.settings.upload_state,f"MP3 · {remaining//60:02d}:{remaining%60:02d}" if remaining else "Stengt" if st["tcp"] else "TCP av",GREEN if remaining else MUTED)
+        set_status(self.settings.upload_state,f"MP3 · {remaining//60:02d}:{remaining%60:02d}" if remaining else "Stengt" if (st["tcp"] or st["elink"]) else "Nettverk av",GREEN if remaining else MUTED)
         light=st["light"]
         self.stop_audio.setEnabled(bool(st["running"] and st["audio"]))
         self.indicator("tcp","TCP · "+str(cfg["serverPort"]) if st["tcp"] else "TCP av",GREEN if st["tcp"] else MUTED)

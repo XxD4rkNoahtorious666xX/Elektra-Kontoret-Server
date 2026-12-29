@@ -116,6 +116,52 @@ class TestEKS(unittest.TestCase):
         store.save(dict(cfg,elink_enabled=True))
         self.assertTrue(store.load()["elink_enabled"])
 
+    def test_elink_binary_upload_without_legacy_tcp(self):
+        import time
+        from elink import JSONLinesDecoder
+        udp=port(socket.SOCK_DGRAM)
+        self.start(legacy_tcp_enabled=False,elink_enabled=True,elink_tcp_port=port(),
+                   elink_udp_port=udp,elink_broadcast_ip="127.255.255.255",elink_token="test-secret-123456")
+        self.assertTrue(self.core.state["elink"],self.core.state["elink_error"])
+        client=LinkClient(dict(CLIENT_DEFAULTS,elink_id="EKS-Binary-Test",elink_tcp_port=port(),
+                              elink_udp_port=udp,elink_broadcast_ip="127.255.255.255",elink_token="test-secret-123456"))
+        try:
+            self.assertFalse(client.request("get_status",[])["tcp"])
+            path=self.root/"binary.mp3"; path.write_bytes(bytes(range(256))*12000)
+            with self.assertRaisesRegex(RuntimeError,"stengt"):client.upload(path)
+            self.core.set_upload_enabled(True)
+            client.token="bad"
+            with self.assertRaisesRegex(RuntimeError,"Ingen tilgang"):client.upload(path)
+            client.token="test-secret-123456"
+            progress=[]
+            client.upload(path,progress.append)
+            self.assertEqual(progress[-1],100)
+            self.assertEqual((self.core.song_dir/"M_binary.mp3").read_bytes(),path.read_bytes())
+            self.assertEqual(client.request("get_lydklipp",[]),["M_binary"])
+            session=client._session()
+            # Split one JSON line and coalesce another into the same TCP stream.
+            first=encode(dict(request_id="one",command="get_status",args=[],token="test-secret-123456"))+b"\n"
+            second=encode(dict(request_id="two",command="get_lydklipp",args=[],token="test-secret-123456"))+b"\n"
+            client._send(session,first[:12],time.monotonic()+2)
+            client._send(session,first[12:]+second,time.monotonic()+2)
+            decoder=JSONLinesDecoder(); replies={}
+            end=time.monotonic()+5
+            while len(replies)<2 and time.monotonic()<end:
+                event=client.link.receive_event(timeout=.2)
+                if event and event.kind=="data" and event.session==session:
+                    for reply in decoder.feed(event.data):replies[reply["request_id"]]=reply
+            self.assertEqual(set(replies),{"one","two"})
+            # Partially uploaded file must disappear on disconnect.
+            client._header(session,"save_mp3",["partial.mp3",5000],"partial",time.monotonic()+2)
+            self.assertEqual(client._reply(session,"partial",JSONLinesDecoder(),time.monotonic()+5)["phase"],"ready")
+            client._send(session,b"\x00\n\xff",time.monotonic()+2)
+            client.close()
+            end=time.monotonic()+5
+            while list(self.core.song_dir.glob(".upload-*")) and time.monotonic()<end:time.sleep(.05)
+            self.assertFalse(list(self.core.song_dir.glob(".upload-*")))
+            self.assertFalse((self.core.song_dir/"M_partial.mp3").exists())
+        finally:client.close()
+
     def test_elink_open(self):
         self.link_test("")
 

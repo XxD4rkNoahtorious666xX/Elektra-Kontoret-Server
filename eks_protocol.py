@@ -99,36 +99,121 @@ class TcpClient:
             return recv_reply(s)
 
 
+def load_elink():
+    try:
+        from elink import ELink, StreamEvent, JSONLinesDecoder, _native
+        if not hasattr(ELink,"receive_event"):raise ImportError("E-Link 0.3 kreves")
+    except ImportError as exc:
+        raise RuntimeError("Installer E-Link 0.3.0 i samme Python-miljø.") from exc
+    return ELink
+
+
 class LinkClient:
     def __init__(self,cfg):
-        from ELink_Manager import load_elink
-        self.target=cfg["elink_server_id"]; self.token=cfg["elink_token"]
+        self.target=cfg["elink_server_id"];self.token=cfg["elink_token"]
         self.link=load_elink()(cfg["elink_id"],network_broadcast_ip=cfg["elink_broadcast_ip"],
             connect_port=cfg["elink_tcp_port"],search_port=cfg["elink_udp_port"])
         self.lock=threading.Lock()
         self.closed=threading.Event()
-        self.link.add_connection(self.target); self.link.start()
+        self.link.add_connection(self.target)
+        if self.link.start() is False:
+            error=self.link.last_error or "Kunne ikke starte E-Link"
+            self.link.stop()
+            raise RuntimeError(error)
+
+    def _session(self):
+        deadline=time.monotonic()+10
+        while not self.closed.is_set():
+            session=self.link.get_session(self.target)
+            if session is not None:return session
+            if time.monotonic()>=deadline:raise TimeoutError("Fant ikke server-ID via E-Link")
+            self.closed.wait(.05)
+        raise ConnectionError("E-Link er stengt")
+
+    def _send(self,session,data,deadline):
+        while not self.closed.is_set() and self.link.get_session(self.target)==session:
+            if self.link.send(self.target,data,session=session):return
+            if time.monotonic()>=deadline:raise TimeoutError("E-Link sendekø er full")
+            self.closed.wait(.01)
+        raise ConnectionError("E-Link-forbindelsen ble brutt")
+
+    def _reply(self,session,ident,decoder,deadline):
+        while time.monotonic()<deadline and not self.closed.is_set():
+            event=self.link.receive_event(timeout=.1)
+            if event is None:
+                if self.link.get_session(self.target)!=session:raise ConnectionError("E-Link-forbindelsen ble brutt")
+                continue
+            if event.sender!=self.target or event.session!=session:continue
+            if event.kind=="disconnected":raise ConnectionError("E-Link-forbindelsen ble brutt")
+            if event.kind!="data":continue
+            for reply in decoder.feed(event.data):
+                if isinstance(reply,dict) and reply.get("request_id")==ident:
+                    return reply
+        raise TimeoutError("Ingen respons fra ECS")
+
+    def _header(self,session,command,args,ident,deadline):
+        message=dict(request_id=ident,command=command,args=args)
+        if self.token:message["token"]=self.token
+        self._send(session,encode(message)+b"\n",deadline)
+
+    def _reset(self,session):
+        if not self.closed.is_set():
+            if self.link.get_session(self.target)==session:self.link.disconnect(self.target)
+            self.link.add_connection(self.target)
 
     def request(self,command,args):
+        from elink import JSONLinesDecoder
         with self.lock:
-            end=time.monotonic()+10
-            while not self.link.is_connected(self.target):
-                if self.closed.wait(.1): raise ConnectionError("E-Link er stengt")
-                if time.monotonic()>=end: raise TimeoutError("Fant ikke server-ID via E-Link")
+            session=self._session()
             ident=uuid.uuid4().hex
-            if command in ("get_status","get_lydklipp","get_database"): args=[]
-            message=dict(request_id=ident,command=command,args=args)
-            if self.token:message["token"]=self.token
-            if not self.link.send(self.target,message):
-                raise ConnectionError("Kunne ikke sende E-Link-kommando")
-            end=time.monotonic()+8
-            while time.monotonic()<end and not self.closed.is_set():
-                item=self.link.receive(timeout=.25)
-                if item and item[0]==self.target and item[1].get("request_id")==ident:
-                    reply=item[1]
-                    if not reply.get("success"): raise RuntimeError(reply.get("error","Avvist"))
-                    return reply.get("result")
-            raise TimeoutError("Ingen respons fra ECS")
+            if command in ("get_status","get_lydklipp","get_database"):args=[]
+            deadline=time.monotonic()+8
+            try:
+                self._header(session,command,args,ident,deadline)
+                reply=self._reply(session,ident,JSONLinesDecoder(),deadline)
+            except Exception:
+                self._reset(session)
+                raise
+            if not reply.get("success"):raise RuntimeError(reply.get("error","Avvist"))
+            return reply.get("result")
+
+    def upload(self,path,progress=lambda n:None):
+        from elink import JSONLinesDecoder
+        path=Path(path)
+        if path.suffix.lower()!=".mp3" or not path.is_file():raise ValueError("Velg en MP3-fil")
+        size=path.stat().st_size
+        if not 0<size<=MAX_MP3:raise ValueError("MP3 må være 1 byte–100 MiB")
+        with self.lock:
+            session=self._session()
+            ident=uuid.uuid4().hex
+            decoder=JSONLinesDecoder()
+            deadline=time.monotonic()+8
+            try:
+                self._header(session,"save_mp3",[path.name,size],ident,deadline)
+                reply=self._reply(session,ident,decoder,deadline)
+            except Exception:
+                self._reset(session)
+                raise
+            if not reply.get("success"):raise RuntimeError(reply.get("error","Avvist"))
+            try:
+                if reply.get("phase")!="ready":raise RuntimeError("Uventet svar på MP3-forespørsel")
+                deadline=time.monotonic()+300
+                sent=0
+                with path.open("rb") as stream:
+                    while sent<size:
+                        part=stream.read(min(65536,size-sent))
+                        if not part:raise IOError("Filen ble endret under opplasting")
+                        self._send(session,part,min(deadline,time.monotonic()+15))
+                        sent+=len(part)
+                        progress(min(99,sent*100//size))
+                reply=self._reply(session,ident,decoder,min(deadline,time.monotonic()+30))
+                if not reply.get("success") or reply.get("phase")!="complete":
+                    raise RuntimeError(reply.get("error","Opplasting ikke bekreftet"))
+                progress(100)
+                return reply.get("result")
+            except Exception:
+                self._reset(session)
+                raise
 
     def close(self):
         self.closed.set()

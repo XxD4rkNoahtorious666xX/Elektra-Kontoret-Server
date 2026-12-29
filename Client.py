@@ -31,7 +31,7 @@ class ClientWindow(Shell):
         f.addRow("API-navn / OSC-adresse",self.light_name);f.addRow("Verdi",self.light_value);light.addWidget(g)
         light.addLayout(row(button("Send",self.send_light,"Primary"),button("Aktiver / 255",lambda:self.send_light(255)),button("Deaktiver / 0",lambda:self.send_light(0))))
         light.addStretch()
-        mp3=self.page("Send MP3","MP3 lastes opp gjennom den eksisterende TCP-protokollen. Serveren må tillate MP3-mottak.")
+        mp3=self.page("Send MP3","MP3 lastes opp med valgt tilkoblingsmetode. Serveren må tillate MP3-mottak.")
         self.upload_info=label("Ukjent status","Muted",True)
         mp3.addWidget(self.upload_info)
         g,f=group("Fil");self.file=line();f.addRow("MP3",row(self.file,button("Velg…",self.choose_file)))
@@ -133,10 +133,10 @@ class ClientWindow(Shell):
         if path:self.file.setText(path)
     def upload(self):
         if self.transport is None:return self.error("Koble til serveren først.")
-        cfg=self.connected_cfg;path=self.file.text()
-        tcp=TcpClient(cfg["server_host"],cfg["server_port"])
+        path=self.file.text()
+        transport=self.transport
         self.upload_progress.setValue(0)
-        self.jobs.run(lambda:tcp.upload(path,lambda v:self.jobs.progress.emit(v)),
+        self.jobs.run(lambda:transport.upload(path,lambda v:self.jobs.progress.emit(v)),
                       lambda v:(self.notice(v),self.log(str(v)),self.refresh_songs()),busy=self.upload_btn)
     def closeEvent(self,event):
         self.jobs.closed=True
