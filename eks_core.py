@@ -295,7 +295,15 @@ class ServerCore:
             args=validate_args(command,args)
             song=db.hent_sang_fra_kortid(DB_NAME,args[1])
             if song is None:return [False,None]
-            return [True,self.queue_song(validate_args("spill_sang",list(song)))]
+            values=list(song)
+            if len(args)==3:
+                # Momentary: override only the start flag, keep the card's
+                # song, volume, Spotify, scene and broadcast. Never turn a
+                # nameless card into a stop-all command.
+                if not isinstance(values[0],str) or not values[0].strip():
+                    return [False,None]
+                values[1]=args[2]
+            return [True,self.queue_song(validate_args("spill_sang",values))]
         if command=="save_card":
             # Old TCP client sends volume as a string.
             if len(args) in (8,9):

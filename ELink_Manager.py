@@ -78,11 +78,16 @@ def validate_args(command, args):
             raise ValueError("Ugyldig database")
         return [db]
     if command == "spill_sang_fra_kort":
-        if len(args) == 2 and args[0] == db:
+        # Database is server-owned. Keep support for existing clients sending
+        # [db, id]; momentary inputs send [id, true/false].
+        # Also accept the normalized [db, id, flag] on the dispatch pass.
+        if len(args) in (2, 3) and args[0] == db and isinstance(args[1], str):
             args = args[1:]
-        if len(args) != 1:
-            raise ValueError("Forventet kort-ID")
-        return [db, _text(args[0])]
+        if len(args) == 1:
+            return [db, _text(args[0])]
+        if len(args) == 2 and type(args[1]) is bool:
+            return [db, _text(args[0]), args[1]]
+        raise ValueError("Forventet kort-ID og eventuelt start/stopp (true/false)")
     if command == "delete_card":
         if len(args) == 3 and args[0] == db:
             args = args[1:]
