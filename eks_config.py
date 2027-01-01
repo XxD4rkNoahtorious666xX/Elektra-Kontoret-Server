@@ -19,7 +19,7 @@ SERVER_DEFAULTS = dict(
     qlc_project="", ELC_IP="127.0.0.1", ELC_PORT=8765, ELC_API_KEY="",
     elink_enabled=False, elink_id="EKS-Server",
     elink_tcp_port=15000, elink_udp_port=25001, elink_broadcast_ip="255.255.255.255",
-    elink_token="", godta_knapp=True, godta_kort=True,
+    elink_token="", elink_output_token="", godta_knapp=True, godta_kort=True,
     serial_port="", auto_start=False,
 )
 CLIENT_DEFAULTS = dict(server_host="192.168.68.100", server_port=12000,
@@ -67,6 +67,8 @@ def validate(data, role):
                 raise ValueError("E-Link discovery og ECS broadcast må ha ulike UDP-porter")
         if cfg["elink_token"] and len(cfg["elink_token"])<16:
             raise ValueError("Felles token må være tomt eller ha minst 16 tegn.")
+        if cfg["elink_output_token"] and not 16 <= len(cfg["elink_output_token"].encode("utf-8")) <= 128:
+            raise ValueError("Utgangstoken må være tomt eller 16–128 byte.")
     else:
         if cfg["transport"] not in ("TCP","E-Link"):
             raise ValueError("Velg TCP eller E-Link")

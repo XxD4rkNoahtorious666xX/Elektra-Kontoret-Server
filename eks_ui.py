@@ -336,6 +336,10 @@ class SettingsPanel(QWidget):
         self.field(f,"elink_tcp_port","TCP-port",spin(15000));self.field(f,"elink_udp_port","Search-port (UDP)",spin(25001))
         self.field(f,"elink_broadcast_ip","Broadcast-IP",line())
         link.addWidget(label("Enheter kobler til med serverens ID. Search-porten må være lik for alle enheter som skal oppdage hverandre. Alle tilkoblede enheter kan bruke hele API-et uten token hvis feltet står tomt. Bruk bare et betrodd lokalnett. Token sendes ukryptert.","Muted",True))
+        if self.role=="Server":
+            f=subsection(link,"Broadcast til utganger")
+            self.field(f,"elink_output_token","Utgangstoken (valgfritt)",line(secret=True))
+            f.addRow(label("Broadcast sendes også som set_output til alle tilkoblede E-Link-enheter. Utgangs-ID må matche broadcast-navnet. Eventuelt utgangstoken sendes til alle disse enhetene; bruk et eget token, ikke serverens tilgangstoken.","Muted",True))
         link.addStretch()
         self.message=label("","Muted",True);main.addWidget(self.message)
         main.addLayout(row(button("Lagre innstillinger",self.save,"Primary"),button("Gjenopprett standard",self.reset,"Danger"),button("Last lagrede innstillinger",lambda:self.populate(self.store.data))))

@@ -148,7 +148,7 @@ class ServerCore:
                     try:
                         self.elink=ELinkManager(device_id=self.cfg["elink_id"],tcp_port=self.cfg["elink_tcp_port"],
                             udp_port=self.cfg["elink_udp_port"],broadcast_ip=self.cfg["elink_broadcast_ip"],
-                            token=self.cfg["elink_token"],dispatch=self.dispatch,upload_factory=self.begin_mp3,log=lambda m:self.log("E-Link: "+m))
+                            token=self.cfg["elink_token"],output_token=self.cfg["elink_output_token"],dispatch=self.dispatch,upload_factory=self.begin_mp3,log=lambda m:self.log("E-Link: "+m))
                         self.elink.start(); self.update(elink=True)
                         self.log("E-Link aktiv som "+self.cfg["elink_id"])
                     except Exception as e:
@@ -180,13 +180,13 @@ class ServerCore:
             try:sock.close()
             except OSError:pass
         if self.accept_thread and self.accept_thread.is_alive(): self.accept_thread.join(1)
+        if self.music_thread and self.music_thread.is_alive():
+            # This is run on a worker, not the Qt GUI thread; wait for Spotify/light release.
+            self.music_thread.join()
         if self.elink is not None:
             try:self.elink.stop()
             except Exception as e:self.log("E-Link stoppfeil: "+str(e))
             self.elink=None
-        if self.music_thread and self.music_thread.is_alive():
-            # This is run on a worker, not the Qt GUI thread; wait for Spotify/light release.
-            self.music_thread.join()
         if self.light is not None:
             try:
                 if self.light.thread.is_alive():
@@ -295,15 +295,7 @@ class ServerCore:
             args=validate_args(command,args)
             song=db.hent_sang_fra_kortid(DB_NAME,args[1])
             if song is None:return [False,None]
-            values=list(song)
-            if len(args)==3:
-                # Momentary: override only the start flag, keep the card's
-                # song, volume, Spotify, scene and broadcast. Never turn a
-                # nameless card into a stop-all command.
-                if not isinstance(values[0],str) or not values[0].strip():
-                    return [False,None]
-                values[1]=args[2]
-            return [True,self.queue_song(validate_args("spill_sang",values))]
+            return [True,self.queue_song(validate_args("spill_sang",list(song)))]
         if command=="save_card":
             # Old TCP client sends volume as a string.
             if len(args) in (8,9):
@@ -339,19 +331,20 @@ class ServerCore:
 
     def broadcast(self,name,value):
         if not name:return
+        with self.lock:
+            if value:self.broadcasts.add(name)
+            else:self.broadcasts.discard(name)
         try:
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
                 sock.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
                 sock.sendto(encode([name,value]),(self.cfg["broadcast_ip"],self.cfg["broadcast_port"]))
         except OSError as e:self.log(f"Broadcast {name} feilet: {e}")
-        else:
-            with self.lock:
-                if value:self.broadcasts.add(name)
-                else:self.broadcasts.discard(name)
-            self.log(f"Broadcast: {name} = {value}")
-        # Clear local activation even if release cannot be sent.
-        if not value:
-            with self.lock:self.broadcasts.discard(name)
+        else:self.log(f"Broadcast: {name} = {value}")
+        # The transports are independent: a UDP failure must not prevent E-Link.
+        link=self.elink
+        if link is not None:
+            try:link.broadcast_output(name,value)
+            except Exception as e:self.log(f"E-Link broadcast {name} feilet: {type(e).__name__}")
 
     def queue_song(self,args):
         name,start=args[:2]

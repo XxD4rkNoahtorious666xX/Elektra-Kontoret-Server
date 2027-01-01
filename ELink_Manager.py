@@ -4,6 +4,7 @@ import json
 import math
 import threading
 import time
+import uuid
 from pathlib import PureWindowsPath
 
 COMMANDS = frozenset({
@@ -78,16 +79,11 @@ def validate_args(command, args):
             raise ValueError("Ugyldig database")
         return [db]
     if command == "spill_sang_fra_kort":
-        # Database is server-owned. Keep support for existing clients sending
-        # [db, id]; momentary inputs send [id, true/false].
-        # Also accept the normalized [db, id, flag] on the dispatch pass.
-        if len(args) in (2, 3) and args[0] == db and isinstance(args[1], str):
+        if len(args) == 2 and args[0] == db:
             args = args[1:]
-        if len(args) == 1:
-            return [db, _text(args[0])]
-        if len(args) == 2 and type(args[1]) is bool:
-            return [db, _text(args[0]), args[1]]
-        raise ValueError("Forventet kort-ID og eventuelt start/stopp (true/false)")
+        if len(args) != 1:
+            raise ValueError("Forventet kort-ID")
+        return [db, _text(args[0])]
     if command == "delete_card":
         if len(args) == 3 and args[0] == db:
             args = args[1:]
@@ -112,7 +108,7 @@ MAX_UPLOADS = 4
 
 class ELinkManager:
     def __init__(self, *, device_id, tcp_port, udp_port, broadcast_ip,
-                 dispatch, log, token="", link_factory=None, upload_factory=None):
+                 dispatch, log, token="", link_factory=None, upload_factory=None, output_token=""):
         self.token=token.encode("utf-8")
         factory=link_factory or load_elink()
         self.link=factory(device_id, network_broadcast_ip=broadcast_ip,
@@ -123,6 +119,9 @@ class ELinkManager:
         self.thread=None
         self.closing=threading.Event()
         self.sessions={}
+        self.output_token=output_token
+        self.output_lock=threading.RLock()
+        self.active_outputs=set()
 
     def start(self):
         if self.link.start() is False:
@@ -143,6 +142,36 @@ class ELinkManager:
     def connections(self):
         return self.link.get_connections()
 
+    def _send_output(self,peer,session,name,value):
+        payload=dict(request_id="ecs-output-"+uuid.uuid4().hex,
+                     command="set_output",args=[name,bool(value)])
+        if self.output_token:
+            payload["token"]=self.output_token
+        try:
+            data=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()+b"\n"
+            if self.link.send(peer,data,session=session):
+                return True
+        except Exception as exc:
+            self.log(f"Utgang til {peer!r}: {type(exc).__name__}")
+            return False
+        self.log(f"Utgang {name!r} til {peer!r} kunne ikke sendes")
+        return False
+
+    def broadcast_output(self,name,value):
+        """Send til alle aktive E-Link-sesjoner, også uten registrering."""
+        if not name:return 0
+        with self.output_lock:
+            if value:self.active_outputs.add(name)
+            else:self.active_outputs.discard(name)
+            if not self.running:return 0
+            sent=0
+            for peer in self.connections():
+                session=self.link.get_session(peer)
+                if session is not None:
+                    sent+=self._send_output(peer,session,name,value)
+            self.log(f"set_output: {name} = {bool(value)} (sendekø: {sent} enheter)")
+            return sent
+
     def _reply(self,peer,session,response):
         try:
             data=json.dumps(response,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()+b"\n"
@@ -156,6 +185,9 @@ class ELinkManager:
         return True
 
     def handle(self,peer,session,payload,state):
+        # Firmware replies are not new ECS commands (avoid reply loops).
+        if "command" not in payload and type(payload.get("success")) is bool:
+            return
         request_id=payload.get("request_id")
         if not (type(request_id) is int or isinstance(request_id,str) and len(request_id)<=128):
             request_id=None
@@ -238,6 +270,9 @@ class ELinkManager:
                         if event.kind=="connected":
                             self.sessions[(peer,session)]={"buffer":bytearray(),"upload":None,"request_id":None}
                             self.log(f"Tilkoblet: {peer!r}")
+                            with self.output_lock:
+                                for name in sorted(self.active_outputs):
+                                    self._send_output(peer,session,name,True)
                         elif event.kind=="disconnected":
                             self._drop(peer,session)
                             self.log(f"Frakoblet: {peer!r}")
