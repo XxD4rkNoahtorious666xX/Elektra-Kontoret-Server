@@ -60,15 +60,20 @@ def Sjekk_KortNavn_database(Database,KortNavn):
         return bool(row),row[0] if row else None
 
 
-def save_card(Database,KortID,KortNavn,Sang,Start,volum,stopp_spotify,Scene,Broadcast=""):
-    name=str(KortNavn).strip().lower()
+def save_card(Database,KortID,KortNavn,Sang,Start,volum,stopp_spotify,Scene,Broadcast="", *, mode=None):
+    name=str(KortNavn).strip()
+    if mode is None:name=name.lower()
     if not str(KortID).strip() or not name: raise ValueError("Kort-ID og navn kreves")
     with _LOCK, connect_database(Database) as conn:
         _schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         row=conn.execute("SELECT id FROM kort WHERE KortID=? ORDER BY id LIMIT 1",(KortID,)).fetchone()
+        if mode=="create" and row:raise ValueError("Kort-ID er allerede registrert. Velg kortet og trykk Rediger.")
+        if mode=="edit" and not row:raise ValueError("Kortet finnes ikke lenger. Oppdater kortlisten.")
         conflict=conn.execute("SELECT id FROM kort WHERE KortNavn=? COLLATE NOCASE AND KortID<>? LIMIT 1",(name,KortID)).fetchone()
-        if conflict: return "Dette navnet er allerede tatt, kort ikke lagret"
+        if conflict:
+            if mode:raise ValueError("Et annet kort har allerede dette navnet.")
+            return "Dette navnet er allerede tatt, kort ikke lagret"
         values=(KortID,name,Sang,int(bool(Start)),float(volum),int(bool(stopp_spotify)),Scene or "",Broadcast or "")
         if row:
             conn.execute("UPDATE kort SET KortID=?,KortNavn=?,Sang=?,Start=?,volum=?,Stopp_spotify=?,Scene=?,Broadcast=? WHERE id=?",(*values,row[0]))

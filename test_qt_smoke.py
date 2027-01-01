@@ -39,10 +39,10 @@ def main():
                 assert win.link_token_hint.isVisible()
                 assert win.peer_group.title()=="Tilkoblede enheter (1)"
                 assert win.peers.isVisible() and not win.peer_empty.isVisible()
-                assert win.peers.item(0,0).text()=="ESP32-Test"
+                assert win.peers.item(0).text()=="ESP32-Test"
                 win.refresh_elink_page(dict(elink=False,elink_error="Testfeil",running=True,peers=[]),cfg)
                 assert win.link_error.text()=="Testfeil" and win.link_error.isVisible()
-                assert win.peers.rowCount()==0 and win.peer_empty.isVisible()
+                assert win.peers.count()==0 and win.peer_empty.isVisible()
                 win.refresh()
                 win.open_settings("E-Link")
                 assert win.settings.tabs.tabText(win.settings.tabs.currentIndex())=="E-Link"
@@ -71,7 +71,9 @@ def main():
                     win.core.broadcasts.add("Takeover")
                     win.refresh()
                     assert win.song_status.text()=="Test"
-                    assert win.progress.value()==250
+                    assert not hasattr(win,"progress")
+                    assert .25 <= win.waveform.fraction() <= .27
+                    assert win.waveform.duration==20
                     assert win.spotify.text()=="Pauset"
                     assert "Takeover" in win.broadcasts.text()
                     assert win.chips["audio"].value=="Lyd · Spiller"

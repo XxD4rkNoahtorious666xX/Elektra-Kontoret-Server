@@ -234,6 +234,7 @@ class QLCManager:
                         self.disconnect()
                     next_poll = time.monotonic()+.5 if self.ws else time.monotonic()+2
                 continue
+            if not future.set_running_or_notify_cancel():continue
             if action == 'close':
                 try:
                     if self.saved is not None: self.restore()
@@ -242,8 +243,9 @@ class QLCManager:
                 return
             try:
                 self.phase = {"begin":"Klargjør scene", "restore":"Gjenoppretter", "osc":"Sender OSC"}.get(action, action)
-                result = {'begin':self.begin,'restore':self.restore,'osc':self.osc,'project':self.project}[action](*args)
+                result = {'begin':self.begin,'restore':self.restore,'osc':self.osc,'project':self.project,'refresh':self.capture}[action](*args)
                 self.phase = "Scene aktiv" if self.saved is not None else "Overvåker"
+                if action=="refresh":self.last_error=None
                 future.set_result(result)
             except Exception as e:
                 self.phase = "Feil"

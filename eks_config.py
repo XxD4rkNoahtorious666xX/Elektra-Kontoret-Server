@@ -56,9 +56,9 @@ def validate(data, role):
     if role == "Server":
         socket.inet_aton(cfg["broadcast_ip"])
         socket.inet_aton(cfg["bind_host"])
-        if cfg["LIGHT_SYSTEM"] not in ("QLC+","ELC+"):
-            raise ValueError("Velg QLC+ eller ELC+")
-        if not cfg["QLC_IP"].strip() or not cfg["ELC_IP"].strip():
+        if cfg["LIGHT_SYSTEM"] not in ("QLC+","ELC+","Ingen"):
+            raise ValueError("Velg QLC+, ELC+ eller Ingen")
+        if (cfg["LIGHT_SYSTEM"]=="QLC+" and not cfg["QLC_IP"].strip()) or (cfg["LIGHT_SYSTEM"]=="ELC+" and not cfg["ELC_IP"].strip()):
             raise ValueError("Lysmotorens adresse mangler")
         if cfg["elink_enabled"]:
             if cfg["legacy_tcp_enabled"] and cfg["elink_tcp_port"] == cfg["serverPort"]:
@@ -97,7 +97,7 @@ def read_legacy(path):
         result["QLC_OSC_input_port"]=result["QLC_port"]
     if "LIGHT_SYSTEM" in result:
         value=str(result["LIGHT_SYSTEM"]).upper().strip()
-        result["LIGHT_SYSTEM"]=value if value.endswith("+") else value+"+"
+        result["LIGHT_SYSTEM"]="Ingen" if value in ("INGEN","NONE","OFF") else value if value.endswith("+") else value+"+"
     return result
 
 

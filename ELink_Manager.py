@@ -122,6 +122,8 @@ class ELinkManager:
         self.output_token=output_token
         self.output_lock=threading.RLock()
         self.active_outputs=set()
+        self.traffic_lock=threading.Lock()
+        self.traffic={}
 
     def start(self):
         if self.link.start() is False:
@@ -142,6 +144,18 @@ class ELinkManager:
     def connections(self):
         return self.link.get_connections()
 
+    def _traffic(self,peer,session,direction,size):
+        # Local UI metadata only; do not keep message content, credentials or history.
+        with self.traffic_lock:
+            entry=self.traffic.get(peer)
+            if entry is None or entry["session"]!=session:return
+            entry[direction]+=size
+            entry[direction+"_at"]=time.monotonic()
+
+    def traffic_snapshot(self,peers):
+        with self.traffic_lock:
+            return {peer:dict(self.traffic[peer]) for peer in peers if peer in self.traffic}
+
     def _send_output(self,peer,session,name,value):
         payload=dict(request_id="ecs-output-"+uuid.uuid4().hex,
                      command="set_output",args=[name,bool(value)])
@@ -150,6 +164,7 @@ class ELinkManager:
         try:
             data=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode()+b"\n"
             if self.link.send(peer,data,session=session):
+                self._traffic(peer,session,"tx",len(data))
                 return True
         except Exception as exc:
             self.log(f"Utgang til {peer!r}: {type(exc).__name__}")
@@ -182,6 +197,7 @@ class ELinkManager:
         if not self.link.send(peer,data,session=session):
             self.log(f"Svar til {peer!r} kunne ikke legges i sendekø")
             return False
+        self._traffic(peer,session,"tx",len(data))
         return True
 
     def handle(self,peer,session,payload,state):
@@ -228,6 +244,8 @@ class ELinkManager:
         self._reply(peer,session,response)
 
     def _drop(self,peer,session,disconnect=False):
+        with self.traffic_lock:
+            if self.traffic.get(peer,{}).get("session")==session:self.traffic.pop(peer,None)
         state=self.sessions.pop((peer,session),None)
         if state and state["upload"] is not None:
             state["upload"].abort()
@@ -269,6 +287,8 @@ class ELinkManager:
                     try:
                         if event.kind=="connected":
                             self.sessions[(peer,session)]={"buffer":bytearray(),"upload":None,"request_id":None}
+                            with self.traffic_lock:
+                                self.traffic[peer]={"session":session,"rx":0,"tx":0,"rx_at":0.,"tx_at":0.}
                             self.log(f"Tilkoblet: {peer!r}")
                             with self.output_lock:
                                 for name in sorted(self.active_outputs):
@@ -277,6 +297,7 @@ class ELinkManager:
                             self._drop(peer,session)
                             self.log(f"Frakoblet: {peer!r}")
                         elif event.kind=="data":
+                            if (peer,session) in self.sessions:self._traffic(peer,session,"rx",len(event.data))
                             self._data(peer,session,event.data)
                     except Exception as exc:
                         self.log(f"{peer!r}: E-Link-strøm avbrutt ({type(exc).__name__})")

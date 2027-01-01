@@ -116,17 +116,18 @@ class ELCManager:
             raise ValueError("Verdien må være mellom 0 og 255")
         key=name.casefold()
         if value==0:
+            released=False
             # Use remembered handles even if the button has since been edited
             # or had its API permission revoked. Never stop a foreign run.
             if key in self._runs:
                 run_id=self._runs[key]
                 self._request(self.client,"stop_sequence",run_id=run_id)
-                self._runs.pop(key,None)
+                self._runs.pop(key,None);released=True
             if key in self._flashes:
                 actual=self._flashes[key]
                 self._request(self.client,"flash_off",name=actual)
-                self._flashes.pop(key,None)
-            return True  # trigger has no off action
+                self._flashes.pop(key,None);released=True
+            return released  # No API action if ECS owns no active handle.
         button=self._button(name)
         kind=button["type"]
         # An ESP re-sending a high value must not restart a running sequence.

@@ -74,6 +74,16 @@ class BroadcastTests(unittest.TestCase):
                 core.broadcast("Takeover",1)
                 self.assertEqual(json.loads(udp.recv(4096)),["Takeover",1])
                 for node in (a,b):output(node,True)
+                end=time.monotonic()+3
+                while time.monotonic()<end:
+                    stats=core.snapshot()["peer_traffic"]
+                    if all(stats.get(p,{}).get("rx",0)>0 and stats.get(p,{}).get("tx",0)>0 for p in ("ESP-A","ESP-B")):break
+                    time.sleep(.05)
+                for p in ("ESP-A","ESP-B"):
+                    self.assertGreater(stats[p]["tx"],0)
+                    self.assertGreater(stats[p]["rx"],0)
+                    self.assertGreater(stats[p]["rx_at"],0)
+                self.assertNotIn("peer_traffic",core.dispatch("get_status",[]))
                 c=peer("ESP-C")
                 wait_for_peers(3);output(c,True)
                 # No answer to the ESP's acknowledgement.

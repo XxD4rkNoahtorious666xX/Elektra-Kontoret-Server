@@ -13,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 from ELink_Manager import ELinkManager, validate_args
 from eks_config import DATA_ROOT, validate
 from eks_protocol import recv_request, encode, MAX_MP3
+from eks_waveform import sound_envelope
 import database as db
 
 DB_NAME="min_database.db"
@@ -69,7 +70,7 @@ class ServerCore:
         self.broadcasts=set()
         self.songs=queue.Queue(maxsize=1)
         self.state=dict(running=False,tcp=False,elink=False,elink_error="",audio=False,
-                        song=None,playing=False,elapsed=0.,duration=0.,spotify_paused=False,spotify_muted=False)
+                        song=None,playing=False,elapsed=0.,duration=0.,spotify_paused=False,spotify_muted=False,audio_error="",play_phase="Klar",waveform=())
         self.requests=set()
         self.slots=threading.BoundedSemaphore(8)
         self.listener=None; self.accept_thread=None; self.music_thread=None
@@ -97,9 +98,14 @@ class ServerCore:
             else:
                 out["light"]=dict(connected=light.ws is not None,latency_ms=light.latency_ms,
                                   phase=light.phase,buttons=[],error=light.last_error)
+        elif self.cfg["LIGHT_SYSTEM"]=="ELC+" and not self.cfg["ELC_API_KEY"]:
+            out["light"].update(phase="API-nøkkel mangler",error="Oppgi API-nøkkel i Innstillinger → Lysstyring og start serveren på nytt.")
         out["peers"]=[]
+        out["peer_traffic"]={}
         if self.elink is not None and self.elink.running:
-            try: out["peers"]=sorted(self.elink.connections())
+            try:
+                out["peers"]=sorted(self.elink.connections())
+                out["peer_traffic"]=self.elink.traffic_snapshot(out["peers"])
             except Exception: pass
         return out
 
@@ -112,6 +118,10 @@ class ServerCore:
         return next((p for p in self.song_dir.iterdir() if p.is_file() and p.suffix.lower()==".mp3" and p.stem.casefold()==name.casefold()),candidate)
 
     def _new_light(self):
+        if self.cfg["LIGHT_SYSTEM"]=="Ingen":return None
+        if self.cfg["LIGHT_SYSTEM"]=="ELC+" and not self.cfg["ELC_API_KEY"]:
+            self.log("ELC+: API-nøkkel mangler. Lyd og nettverk kan fortsatt brukes.")
+            return None
         if self.light_factory: return self.light_factory(self.cfg,self.log)
         if self.cfg["LIGHT_SYSTEM"]=="ELC+":
             from ELC_Manager import ELCManager
@@ -134,8 +144,9 @@ class ServerCore:
                     self.listener.bind((self.cfg["bind_host"],self.cfg["serverPort"]))
                     self.listener.listen(16); self.listener.settimeout(.4)
                     self.update(tcp=True)
-                self.light=self._new_light(); self.light.start()
-                if self.cfg["LIGHT_SYSTEM"]=="QLC+" and self.cfg["qlc_project"]:
+                self.light=self._new_light()
+                if self.light is not None:self.light.start()
+                if self.light is not None and self.cfg["LIGHT_SYSTEM"]=="QLC+" and self.cfg["qlc_project"]:
                     self.set_project(self.cfg["qlc_project"])
                 self.music_thread=threading.Thread(target=self._music_loop,name="Musikkspiller",daemon=False)
                 self.music_thread.start()
@@ -289,13 +300,24 @@ class ServerCore:
             if len(args)==3 and args[1]==False:args.extend([False,"",""])
             args=validate_args(command,args)
             if not local and not self.cfg["godta_knapp"]:return 2 if args[1] else 4
-            return self.queue_song(args)
+            return self.queue_song(args,detail=True) if local else self.queue_song(args)
         if command=="spill_sang_fra_kort":
             if not local and not self.cfg["godta_kort"]:return [False,None]
             args=validate_args(command,args)
             song=db.hent_sang_fra_kortid(DB_NAME,args[1])
-            if song is None:return [False,None]
-            return [True,self.queue_song(validate_args("spill_sang",list(song)))]
+            if song is None:
+                self.log("RFID: Kort ikke registrert")
+                if local:raise ValueError("Kortet er ikke registrert.")
+                return [False,None]
+            self.log("RFID: Kort gjenkjent")
+            values=validate_args("spill_sang",list(song))
+            if local:return self.queue_song(values,detail=True)
+            return [True,self.queue_song(values)]
+        if local and command in ("create_card_local","edit_card_local"):
+            values=validate_args("save_card",args)
+            result=db.save_card(DB_NAME,*values[1:],mode="create" if command=="create_card_local" else "edit")
+            self.log("RFID: Kort opprettet" if command=="create_card_local" else "RFID: Kort oppdatert")
+            return result
         if command=="save_card":
             # Old TCP client sends volume as a string.
             if len(args) in (8,9):
@@ -307,21 +329,39 @@ class ServerCore:
             if len(args)==3 and args[0]==DB_NAME: args=args[1:]
             if len(args)!=2 or not all(isinstance(v,str) for v in args) or not any(v.strip() for v in args):
                 raise ValueError("Oppgi kort-ID eller navn")
-            return db.delete_card(DB_NAME,*args)
+            result=db.delete_card(DB_NAME,*args)
+            if result.startswith("Slettet"):self.log("RFID: Kort slettet")
+            return result
         if command in ("light_input","qlc_input","elc_input"):
             args=validate_args(command,args)
             if command=="elc_input" and self.cfg["LIGHT_SYSTEM"]!="ELC+":return False
-            return self.light_input(*args)
+            return self.light_input(*args,confirm=local)
         raise ValueError("Ukjent ECS-kommando")
 
-    def light_input(self, name, value):
-        if self.light is None:raise RuntimeError("Lysmanager er ikke startet")
+    @staticmethod
+    def _await_light(future):
+        try:return future.result(timeout=12)
+        except TimeoutError as exc:
+            if future.cancel():raise TimeoutError("Testkommando utløpt før den ble sendt.") from exc
+            raise TimeoutError("Ingen bekreftelse innen tidsfristen. Kontroller lysmotoren.") from exc
+
+    def test_light(self):
+        if self.light is None:raise RuntimeError("Ingen aktiv lysmotor. Kontroller innstillingene.")
+        self._await_light(self.light.submit("refresh"))
+        return "Forbindelsen er bekreftet"
+
+    def light_input(self, name, value, *, confirm=False):
+        if self.light is None:raise RuntimeError("Ingen aktiv lysmotor. Kontroller innstillingene.")
         elc=self.cfg["LIGHT_SYSTEM"]=="ELC+"
         name=name if elc or name.startswith("/") else "/"+name
         future=self.light.submit("input" if elc else "osc",name,value)
         def done(f):
             if not f.cancelled() and f.exception():self.log("Lyskommando feilet: "+str(f.exception()))
         future.add_done_callback(done)
+        if confirm:
+            result=self._await_light(future)
+            if elc and result is False:return "Ingen aktiv test fra ECS å deaktivere"
+            return "ELC+ bekreftet testkommandoen" if elc else "OSC sendt (UDP gir ingen mottaksbekreftelse)"
         return not (future.done() and (future.cancelled() or future.exception() is not None))
 
     def set_project(self,path):
@@ -346,18 +386,24 @@ class ServerCore:
             try:link.broadcast_output(name,value)
             except Exception as e:self.log(f"E-Link broadcast {name} feilet: {type(e).__name__}")
 
-    def queue_song(self,args):
+    def queue_song(self,args,*,detail=False):
         name,start=args[:2]
+        def reject(reason,code):
+            if detail:raise RuntimeError(reason)
+            return code
         with self.lock:
             if start:
-                if self.closing.is_set() or not self.state["audio"] or self.state["song"] is not None or not name or not self.song_path(name).is_file():return 2
+                if self.closing.is_set():return reject("Serveren stopper.",2)
+                if not self.state["audio"]:return reject("Lydmotoren er ikke klar. Kontroller lydstatus og logg.",2)
+                if self.state["song"] is not None:return reject("Et lydklipp er allerede aktivt. Stopp det først.",2)
+                if not name or not self.song_path(name).is_file():return reject("Lydklippet finnes ikke på serveren.",2)
                 self.stop_song.clear()
-                self.state.update(song=name,playing=False,elapsed=0.,duration=0.)
+                self.state.update(song=name,playing=False,elapsed=0.,duration=0.,audio_error="",play_phase="Klargjør",waveform=())
                 self.songs.put_nowait(args)
                 return 1
             if self.state["song"] is not None and (name is None or name==self.state["song"]):
-                self.stop_song.set();return 3
-            return 4
+                self.stop_song.set();self.state["play_phase"]="Stopper";return 3
+            return reject("Ingen tilsvarende lydklipp er aktivt.",4)
 
     def _music_loop(self):
         if not self.audio_enabled:return
@@ -366,25 +412,27 @@ class ServerCore:
             # Avoid pygame.init() initializing a window subsystem.
             pygame.mixer.init()
         except Exception as e:
-            self.log("Lydmotor utilgjengelig: "+str(e));return
+            self.update(audio_error="Lydmotor utilgjengelig: "+str(e));self.log("Lydmotor utilgjengelig: "+str(e));return
         self.update(audio=True)
         try:
             while not self.closing.is_set():
                 try:args=self.songs.get(timeout=.2)
                 except queue.Empty:continue
                 try:self.play_clip(pygame,args)
-                except Exception as e:self.log("Avspilling feilet: "+str(e))
-                finally:self.update(song=None,playing=False,elapsed=0.,duration=0.,spotify_paused=False,spotify_muted=False)
+                except Exception as e:self.update(audio_error="Avspilling feilet: "+str(e));self.log("Avspilling feilet: "+str(e))
+                finally:self.update(song=None,playing=False,elapsed=0.,duration=0.,spotify_paused=False,spotify_muted=False,play_phase="Klar",waveform=())
         finally:
             pygame.mixer.quit(); self.update(audio=False)
 
     def play_clip(self,pygame,data):
         name,_,volume,pause,scene,event=data
-        take=False; light_attempt=False; session_volumes=[]; paused=False; was_spotify=False; com=None
+        take=False; started_audio=False; light_attempt=False; session_volumes=[]; paused=False; was_spotify=False; com=None
         music=pygame.mixer.music
         try:
             if self.stop_song.is_set() or self.closing.is_set():return
-            if scene:
+            if scene and self.light is None:self.log("Lysscene hoppet over: ingen aktiv lysmotor.")
+            if scene and self.light is not None:
+                self.update(play_phase="Klargjør lys")
                 try:
                     if self.cfg["LIGHT_SYSTEM"]=="ELC+":
                         target=scene; wait=4.5
@@ -422,10 +470,19 @@ class ServerCore:
                         self.update(spotify_paused=paused)
                 except Exception as e:self.log("Spotify-kontroll utilgjengelig: "+str(e))
             path=str(self.song_path(name))
-            try:duration=pygame.mixer.Sound(path).get_length()
-            except Exception:duration=0.
-            music.load(path);music.set_volume(volume);music.play()
-            self.update(playing=True,duration=duration)
+            duration=0.;waveform=()
+            try:
+                # Decode as before for duration. Read the buffer without copying the whole clip.
+                sound=pygame.mixer.Sound(path)
+                duration=sound.get_length()
+                try:waveform=sound_envelope(sound,pygame.mixer.get_init())
+                except Exception as exc:self.log("Bølgeform utilgjengelig: "+type(exc).__name__)
+                finally:del sound
+            except Exception:pass
+            if self.stop_song.is_set() or self.closing.is_set():return
+            music.load(path);music.set_volume(volume);music.play();started_audio=True
+            self.log("Lydklipp startet: "+name)
+            self.update(playing=True,duration=duration,play_phase="Spiller",waveform=waveform)
             while music.get_busy() and not self.stop_song.wait(.1) and not self.closing.is_set():
                 self.update(elapsed=max(0.,music.get_pos()/1000))
                 if pause and com is not None and was_spotify:
@@ -438,7 +495,8 @@ class ServerCore:
         finally:
             try:music.stop()
             except Exception:pass
-            self.update(playing=False)
+            self.update(playing=False,play_phase="Avslutter")
+            if started_audio:self.log("Lydklipp avsluttet: "+name)
             for interface,original in session_volumes:
                 try:interface.SetMasterVolume(original,None)
                 except Exception as e:self.log("Spotify-volum kunne ikke gjenopprettes: "+str(e))
